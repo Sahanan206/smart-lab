@@ -87,3 +87,15 @@ def test_redis_limiter_hashes_client_key_and_uses_atomic_script() -> None:
     assert window_ms == 60_000
     assert "ZREMRANGEBYSCORE" in script
     assert "redis.call('TIME')" in script
+
+
+def test_render_imports_cleanly_without_redis_url(monkeypatch) -> None:
+    import importlib
+    import backend.main as main_mod
+
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    reloaded = importlib.reload(main_mod)
+
+    assert isinstance(reloaded.rate_limiter, reloaded.ProcessRateLimitStore)
+    assert reloaded.health()["version"] == reloaded.API_VERSION

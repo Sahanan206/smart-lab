@@ -84,8 +84,13 @@ REQUEST_MIX = [
 ]
 
 
+class _CalcHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 256
+    allow_reuse_address = True
+
+
 def run_benchmark(vus: int = 100, duration_s: int = 10) -> dict:
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _CalcHandler)
+    server = _CalcHTTPServer(("127.0.0.1", 0), _CalcHandler)
     port = server.server_address[1]
     srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
     srv_thread.start()

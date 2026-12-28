@@ -31,6 +31,7 @@ from backend.calculations import (
 load_dotenv()
 
 logger = logging.getLogger(__name__)
+API_VERSION = "1.1.1"
 enable_docs = os.getenv("SMARTLAB_ENABLE_DOCS", "false").strip().lower() in {"1", "true", "yes"}
 rate_limit_api = max(10, int(os.getenv("SMARTLAB_RATE_LIMIT_PER_MIN", "60")))
 rate_limit_health = max(30, int(os.getenv("SMARTLAB_HEALTH_LIMIT_PER_MIN", "120")))
@@ -39,7 +40,9 @@ window_seconds = 60.0
 max_tracked_clients = 5000
 redis_url = os.getenv("REDIS_URL", "").strip()
 if os.getenv("RENDER", "").lower() == "true" and not redis_url:
-    raise RuntimeError("REDIS_URL is required on Render for shared rate limiting.")
+    logger.warning(
+        "REDIS_URL is not configured on Render; falling back to single-instance ProcessRateLimitStore."
+    )
 
 
 class ProcessRateLimitStore:
@@ -150,7 +153,7 @@ def _client_ip(request: Request) -> str:
 
 app = FastAPI(
     title="SmartLab API",
-    version="1.1.0",
+    version=API_VERSION,
     description="Educational biotechnology calculation service for SmartLab Pro.",
     docs_url="/docs" if enable_docs else None,
     redoc_url="/redoc" if enable_docs else None,
@@ -288,7 +291,7 @@ class GrowthRequest(BaseModel):
 def root() -> dict[str, Any]:
     payload: dict[str, Any] = {
         "service": "SmartLab API",
-        "version": "1.1.0",
+        "version": API_VERSION,
         "status": "ok",
         "health": "/health",
     }
@@ -299,7 +302,7 @@ def root() -> dict[str, Any]:
 
 @app.get("/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "service": "smartlab-api", "version": "1.1.0"}
+    return {"status": "ok", "service": "smartlab-api", "version": API_VERSION}
 
 
 @app.get("/api/v1/conversions/options")

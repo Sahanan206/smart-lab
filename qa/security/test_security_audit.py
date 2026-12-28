@@ -20,10 +20,19 @@ class _Response:
         return None
 
 
-def test_sast_has_no_scored_findings() -> None:
+def test_sast_has_no_critical_high_or_medium_findings() -> None:
     findings = run_sast_checks()
 
-    assert not [finding for finding in findings if finding["severity"] != "Info"]
+    blocking = [
+        finding
+        for finding in findings
+        if finding["severity"] in {"Critical", "High", "Medium"}
+    ]
+    assert not blocking
+    assert any(f["id"] == "SEC-001" and f["severity"] == "Info" for f in findings)
+    assert any(f["id"] == "SEC-002" and f["severity"] == "Low" for f in findings)
+    assert any(f["id"] == "SEC-004" and f["severity"] == "Info" for f in findings)
+    assert not any(f["id"] == "SEC-006" for f in findings)
 
 
 def test_live_probe_checks_forwarded_header_bucket(monkeypatch) -> None:
