@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SmartLab Pro — Biotechnology Digital Laboratory</title>
-  <meta name="description" content="Dynamic biotechnology laboratory workspace for buffer preparation, unit conversion, culture media planning, and microbial logistic growth simulation." />
+  <meta name="description" content="Biotechnology laboratory workspace for buffer preparation, unit conversion, culture media planning, and microbial growth simulation." />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -14,10 +14,8 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- Mobile backdrop -->
     <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
 
-    <!-- Sidebar -->
     <aside id="sidebar" class="sidebar" aria-label="Workspace navigation">
       <div class="brand">
         <div class="brand-icon" aria-hidden="true">
@@ -65,56 +63,18 @@
         </button>
       </nav>
 
-      <div class="sidebar-divider"></div>
-
-      <div class="sidebar-status">
-        <button id="open-settings-btn" class="status-card" title="Configure backend API & Supabase">
-          <div class="status-row">
-            <span id="engine-dot" class="status-dot local"></span>
-            <span id="engine-label" class="status-text">Local Engine</span>
-          </div>
-          <div id="engine-sub" class="status-sub">Tap to connect API</div>
-        </button>
-
-        <button id="auth-sidebar-btn" class="btn btn-ghost btn-full btn-sm">
-          Sign in for Cloud Sync
-        </button>
-        <div id="user-chip" class="user-chip hidden">
-          <div class="user-chip-info">
-            <span class="user-avatar" id="user-avatar">U</span>
-            <span class="user-email" id="user-email">user@example.com</span>
-          </div>
-          <button id="signout-btn" class="btn-link" title="Sign out">Sign out</button>
-        </div>
-      </div>
-
-      <div class="sidebar-foot">SMARTLAB PRO · EDUCATIONAL EDITION</div>
+      <div class="sidebar-foot" style="margin-top:auto;">SMARTLAB PRO · EDUCATIONAL EDITION</div>
     </aside>
 
-    <!-- Main area -->
     <div class="main-wrap">
       <header class="topbar">
         <div class="topbar-left">
           <button id="menu-btn" class="icon-btn" aria-label="Open navigation">☰</button>
           <span id="topbar-title" class="topbar-title">Overview</span>
         </div>
-        <div class="topbar-right">
-          <button id="header-engine-pill" class="pill pill-local" title="Engine status & settings">
-            <span class="pill-dot"></span>
-            <span id="header-engine-text">Local Engine</span>
-          </button>
-          <button id="header-settings-btn" class="icon-btn" aria-label="Settings" title="API & Cloud Settings">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="3"></circle>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-            </svg>
-          </button>
-        </div>
       </header>
 
-      <main id="app-main" class="main-content" tabindex="-1">
-        <!-- Dynamic views rendered here -->
-      </main>
+      <main id="app-main" class="main-content" tabindex="-1"></main>
 
       <footer class="footer">
         <div><strong>SMARTLAB PRO</strong> &nbsp;|&nbsp; BIOTECHNOLOGY WORKSPACE</div>
@@ -123,70 +83,9 @@
     </div>
   </div>
 
-  <!-- Settings Modal -->
-  <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-    <div class="modal-backdrop" data-close-modal="settings-modal"></div>
-    <div class="modal-card">
-      <div class="modal-head">
-        <div>
-          <div class="eyebrow">CONNECTION &amp; CLOUD</div>
-          <h2 id="settings-title">Backend &amp; Sync Settings</h2>
-        </div>
-        <button class="icon-btn" data-close-modal="settings-modal" aria-label="Close">✕</button>
-      </div>
-      <div class="modal-body">
-        <div class="field">
-          <label for="cfg-api-url">FastAPI Backend URL (optional)</label>
-          <input id="cfg-api-url" type="url" placeholder="http://127.0.0.1:8001 or https://your-api.onrender.com" />
-          <div class="field-hint">When reachable, calculations run live on your FastAPI server. Otherwise, SmartLab automatically uses its validated local engine.</div>
-        </div>
-        <div class="inline-actions">
-          <button id="test-api-btn" class="btn btn-secondary btn-sm" type="button">Test API connection</button>
-          <span id="api-test-result" class="test-result"></span>
-        </div>
-
-        <hr class="divider" />
-
-        <div class="field">
-          <label for="cfg-supa-url">Supabase Project URL (optional)</label>
-          <input id="cfg-supa-url" type="url" placeholder="https://your-project.supabase.co" />
-        </div>
-        <div class="field">
-          <label for="cfg-supa-key">Supabase Anon / Publishable Key (optional)</label>
-          <input id="cfg-supa-key" type="password" placeholder="Your Supabase anon / publishable key" />
-          <div class="field-hint">Only use your public anon key. Without Supabase, history is saved dynamically in your browser.</div>
-        </div>
-      </div>
-      <div class="modal-foot">
-        <button id="reset-cfg-btn" class="btn btn-ghost btn-sm" type="button">Reset defaults</button>
-        <button id="save-cfg-btn" class="btn" type="button">Save &amp; reconnect</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Auth Modal -->
-  <div id="auth-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
-    <div class="modal-backdrop" data-close-modal="auth-modal"></div>
-    <div class="modal-card modal-narrow">
-      <div class="modal-head">
-        <div>
-          <div class="eyebrow">🧬 SMARTLAB / CLOUD SYNC</div>
-          <h2 id="auth-title">Welcome back.</h2>
-        </div>
-        <button class="icon-btn" data-close-modal="auth-modal" aria-label="Close">✕</button>
-      </div>
-      <div class="modal-body" id="auth-modal-body">
-        <!-- Rendered by auth.js / app.js -->
-      </div>
-    </div>
-  </div>
-
-  <!-- Toast notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <!-- Libraries (loaded from CDN with graceful handling) -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" crossorigin="anonymous" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.47.10/dist/umd/supabase.min.js" crossorigin="anonymous" defer></script>
   <script src="config.js"></script>
   <script type="module" src="js/app.js"></script>
 </body>

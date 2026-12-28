@@ -49,7 +49,6 @@ export function renderMedia(container, ctx, presetInputs = null) {
       <div class="action-row">
         <button type="button" class="btn" id="m-create">Create preparation record</button>
         <button type="button" class="btn btn-secondary btn-sm" id="m-save">Save to history</button>
-        <span id="m-engine-note" class="history-time"></span>
       </div>
     </section>
 
@@ -70,14 +69,13 @@ export function renderMedia(container, ctx, presetInputs = null) {
   const notesInput = container.querySelector("#m-notes");
   const liveBox = container.querySelector("#media-live");
   const recordsBox = container.querySelector("#media-records");
-  const engineNote = container.querySelector("#m-engine-note");
 
   async function calculate() {
     const medium = presetSel.value;
     const concentration_g_l = parseFloat(concInput.value);
     const volume_l = parseFloat(volInput.value);
     try {
-      const { data, engine, fallbackReason } = await runCalculation("calculations/media", {
+      const data = await runCalculation("calculations/media", {
         concentration_g_l,
         volume_l,
       });
@@ -85,7 +83,6 @@ export function renderMedia(container, ctx, presetInputs = null) {
         inputs: { medium, concentration_g_l, volume_l },
         result: data,
       };
-      engineNote.textContent = engine === "api" ? "FastAPI live" : fallbackReason || "Local engine";
       liveBox.innerHTML = `
         <section class="grid-3">
           <div class="result-panel">
@@ -204,9 +201,9 @@ export function renderMedia(container, ctx, presetInputs = null) {
     showToast("Media preparation record added.");
   });
 
-  container.querySelector("#m-save").addEventListener("click", async () => {
+  container.querySelector("#m-save").addEventListener("click", () => {
     if (!latest) return;
-    await ctx.saveToHistory("media", latest.inputs, latest.result);
+    ctx.saveToHistory("media", latest.inputs, latest.result);
   });
 
   calculate();

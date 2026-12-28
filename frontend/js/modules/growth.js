@@ -1,5 +1,5 @@
 /**
- * Module 04 — Microbial Growth Simulator (logistic curve + interactive Chart.js)
+ * Module 04 — Microbial Growth Simulator
  */
 
 import { runCalculation } from "../api.js";
@@ -64,7 +64,6 @@ export function renderGrowth(container, ctx, presetInputs = null) {
         <div id="g-inline-err"></div>
         <div class="action-row">
           <button type="submit" class="btn" id="g-submit">Simulate microbial growth</button>
-          <span id="g-engine-note" class="history-time"></span>
         </div>
       </form>
     </section>
@@ -79,7 +78,6 @@ export function renderGrowth(container, ctx, presetInputs = null) {
   const form = container.querySelector("#growth-form");
   const out = container.querySelector("#growth-output");
   const inlineErr = container.querySelector("#g-inline-err");
-  const engineNote = container.querySelector("#g-engine-note");
   const submitBtn = container.querySelector("#g-submit");
 
   function readInputs() {
@@ -121,9 +119,8 @@ export function renderGrowth(container, ctx, presetInputs = null) {
     submitBtn.textContent = "Simulating…";
 
     try {
-      const { data, engine, fallbackReason } = await runCalculation("calculations/growth", inputs);
+      const data = await runCalculation("calculations/growth", inputs);
       latest = { inputs, result: data };
-      engineNote.textContent = engine === "api" ? "Calculated via FastAPI backend" : fallbackReason || "Calculated via local engine";
 
       const points = data.points;
       const finalPt = points[points.length - 1];
@@ -165,7 +162,6 @@ export function renderGrowth(container, ctx, presetInputs = null) {
                 <button type="button" data-scale="linear" class="${logScale ? "" : "active"}">Linear</button>
                 <button type="button" data-scale="log" class="${logScale ? "active" : ""}">Log Scale</button>
               </div>
-              <span class="tag tag-source">${engine === "api" ? "FastAPI" : "Local Engine"}</span>
             </div>
           </div>
           <div class="chart-box">
@@ -229,15 +225,14 @@ export function renderGrowth(container, ctx, presetInputs = null) {
         showToast("Growth simulation CSV downloaded.");
       });
 
-      out.querySelector("#g-save").addEventListener("click", async () => {
+      out.querySelector("#g-save").addEventListener("click", () => {
         if (!latest) return;
-        await ctx.saveToHistory("growth", latest.inputs, {
+        ctx.saveToHistory("growth", latest.inputs, {
           final_od: latest.result.final_od,
           point_count: latest.result.points.length,
         });
       });
 
-      // Defer chart draw until Chart.js finishes loading if deferred script isn't ready yet.
       if (typeof window.Chart !== "undefined") {
         drawChart();
       } else {

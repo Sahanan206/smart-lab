@@ -69,7 +69,6 @@ export function renderBuffer(container, ctx, presetInputs = null) {
         </div>
         <div class="action-row">
           <button type="submit" class="btn" id="b-submit">Calculate buffer quantities</button>
-          <span id="b-engine-note" class="history-time"></span>
         </div>
       </form>
     </section>
@@ -83,7 +82,6 @@ export function renderBuffer(container, ctx, presetInputs = null) {
 
   const form = container.querySelector("#buffer-form");
   const out = container.querySelector("#buffer-output");
-  const engineNote = container.querySelector("#b-engine-note");
   const submitBtn = container.querySelector("#b-submit");
 
   function readInputs() {
@@ -111,9 +109,8 @@ export function renderBuffer(container, ctx, presetInputs = null) {
     submitBtn.disabled = true;
     submitBtn.textContent = "Calculating…";
     try {
-      const { data, engine, fallbackReason } = await runCalculation("calculations/buffer", inputs);
+      const data = await runCalculation("calculations/buffer", inputs);
       latest = { inputs, result: data };
-      engineNote.textContent = engine === "api" ? "Calculated via FastAPI backend" : fallbackReason || "Calculated via local engine";
 
       const acidPct = data.acid_fraction * 100;
       const basePct = data.base_fraction * 100;
@@ -144,7 +141,6 @@ export function renderBuffer(container, ctx, presetInputs = null) {
               <h3 class="panel-title">Composition Breakdown</h3>
               <div class="panel-sub">Total solute mass: ${totalMass.toFixed(4)} g in ${inputs.volume_ml} mL</div>
             </div>
-            <span class="tag tag-source">${engine === "api" ? "FastAPI" : "Local Engine"}</span>
           </div>
 
           <div class="ratio-bar">
@@ -207,9 +203,9 @@ export function renderBuffer(container, ctx, presetInputs = null) {
         showToast("Buffer CSV downloaded.");
       });
 
-      out.querySelector("#b-save").addEventListener("click", async () => {
+      out.querySelector("#b-save").addEventListener("click", () => {
         if (!latest) return;
-        await ctx.saveToHistory("buffer", latest.inputs, latest.result);
+        ctx.saveToHistory("buffer", latest.inputs, latest.result);
       });
     } catch (err) {
       latest = null;
@@ -236,6 +232,5 @@ export function renderBuffer(container, ctx, presetInputs = null) {
     calculate();
   });
 
-  // Compute initial preview immediately so the page feels alive.
   calculate();
 }

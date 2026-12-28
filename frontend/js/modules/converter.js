@@ -1,13 +1,12 @@
 /**
- * Module 02 — Scientific Unit Converter (live recalculation + swap + reference table)
+ * Module 02 — Scientific Unit Converter
  */
 
-import { apiState, runCalculation } from "../api.js";
-import { CONVERSIONS } from "../calculations.js";
+import { getConversionOptions, runCalculation } from "../api.js";
 import { escapeHtml, formatNumber } from "../utils.js";
 
 export function renderConverter(container, ctx, presetInputs = null) {
-  const options = apiState.conversionOptions || CONVERSIONS;
+  const options = getConversionOptions();
   const categories = Object.keys(options);
   const startCat = presetInputs?.category && options[presetInputs.category] ? presetInputs.category : categories[0];
   let latest = null;
@@ -45,8 +44,7 @@ export function renderConverter(container, ctx, presetInputs = null) {
           <input id="u-val" type="number" step="any" value="${presetInputs?.value ?? 1}" />
         </div>
         <div class="action-row" style="margin-top:0;">
-          <button type="button" class="btn btn-sm" id="u-save">Save conversion to history</button>
-          <span id="u-engine-note" class="history-time"></span>
+          <button type="button" class="btn btn-sm" id="u-save">Save to history</button>
         </div>
       </div>
     </section>
@@ -70,7 +68,6 @@ export function renderConverter(container, ctx, presetInputs = null) {
   const valLabel = container.querySelector("#u-val-label");
   const out = container.querySelector("#unit-output");
   const refTable = container.querySelector("#unit-ref-table");
-  const engineNote = container.querySelector("#u-engine-note");
 
   function populateConversions(preferred = null) {
     const cat = catSel.value;
@@ -127,14 +124,13 @@ export function renderConverter(container, ctx, presetInputs = null) {
     }
 
     try {
-      const { data, engine, fallbackReason } = await runCalculation("conversions", {
+      const data = await runCalculation("conversions", {
         category: cat,
         conversion: conv,
         value,
       });
       if (token !== calcToken) return;
       latest = { inputs: { category: cat, conversion: conv, value }, result: data };
-      engineNote.textContent = engine === "api" ? "FastAPI live" : fallbackReason || "Local engine";
 
       out.innerHTML = `
         <section class="grid-2">
@@ -181,9 +177,9 @@ export function renderConverter(container, ctx, presetInputs = null) {
     }
   });
 
-  container.querySelector("#u-save").addEventListener("click", async () => {
+  container.querySelector("#u-save").addEventListener("click", () => {
     if (!latest) return;
-    await ctx.saveToHistory("conversion", latest.inputs, latest.result);
+    ctx.saveToHistory("conversion", latest.inputs, latest.result);
   });
 
   calculate();
