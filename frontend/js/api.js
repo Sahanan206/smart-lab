@@ -25,9 +25,9 @@ export function loadConfig() {
     saved = {};
   }
   return {
-    apiBaseUrl: (saved.apiBaseUrl ?? defaults.API_BASE_URL ?? "").trim().replace(/\/+$/, ""),
-    supabaseUrl: (saved.supabaseUrl ?? defaults.SUPABASE_URL ?? "").trim().replace(/\/+$/, ""),
-    supabaseAnonKey: (saved.supabaseAnonKey ?? defaults.SUPABASE_ANON_KEY ?? "").trim(),
+    apiBaseUrl: ((saved.apiBaseUrl || "").trim() || defaults.API_BASE_URL || "").trim().replace(/\/+$/, ""),
+    supabaseUrl: ((saved.supabaseUrl || "").trim() || defaults.SUPABASE_URL || "").trim().replace(/\/+$/, ""),
+    supabaseAnonKey: ((saved.supabaseAnonKey || "").trim() || defaults.SUPABASE_ANON_KEY || "").trim(),
   };
 }
 
@@ -89,7 +89,7 @@ export async function testApiUrl(baseUrl) {
   }
   const start = performance.now();
   try {
-    const res = await fetchWithTimeout(`${clean}/health`, { method: "GET" }, 5000);
+    const res = await fetchWithTimeout(`${clean}/health`, { method: "GET" }, 15000);
     if (!res.ok) {
       return { ok: false, error: `HTTP ${res.status}` };
     }
@@ -99,7 +99,7 @@ export async function testApiUrl(baseUrl) {
   } catch (err) {
     return {
       ok: false,
-      error: err?.name === "AbortError" ? "Connection timed out" : "Unreachable (check URL or CORS)",
+      error: err?.name === "AbortError" ? "Connection timed out (server may be waking up)" : "Unreachable (check URL or CORS)",
     };
   }
 }
@@ -125,7 +125,7 @@ export async function refreshApiHealth() {
     apiState.version = check.data?.version || "1.0.0";
     apiState.lastError = "";
     try {
-      const optRes = await fetchWithTimeout(`${apiBaseUrl}/api/v1/conversions/options`, {}, 4000);
+      const optRes = await fetchWithTimeout(`${apiBaseUrl}/api/v1/conversions/options`, {}, 8000);
       if (optRes.ok) {
         apiState.conversionOptions = await optRes.json();
       }

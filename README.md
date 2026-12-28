@@ -55,6 +55,11 @@ smart-lab/
 - **History & Cloud Sync** — Works immediately with browser `localStorage` history (reload, filter, delete, export CSV/JSON). Connect **Supabase** in Settings for user accounts & cross-device owner-scoped RLS sync.
 - **Backend API Integration** — Connect your hosted **FastAPI** server in **Settings** (or `frontend/config.js`) to run calculations live against `/api/v1/...`. If unconfigured or offline, SmartLab switches transparently to its validated local JS engine.
 
+## Live URLs
+
+- **Frontend (GitHub Pages):** `https://sahanan206.github.io/smart-lab/`
+- **Backend API (Render):** `https://smart-lab-v9i9.onrender.com` ([`/health`](https://smart-lab-v9i9.onrender.com/health) · [`/docs`](https://smart-lab-v9i9.onrender.com/docs))
+
 ## Host on GitHub Pages
 
 1. Push this repository to GitHub (`origin`: `https://github.com/Sahanan206/smart-lab.git`, branch `main`).

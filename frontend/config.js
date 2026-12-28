@@ -9,8 +9,8 @@
  * Settings modal (persisted in localStorage).
  */
 window.SMARTLAB_CONFIG = {
-  // Example: "https://smartlab-api.onrender.com" or "http://127.0.0.1:8001"
-  API_BASE_URL: "",
+  // Live FastAPI backend hosted on Render
+  API_BASE_URL: "https://smart-lab-v9i9.onrender.com",
   // Example: "https://your-project.supabase.co"
   SUPABASE_URL: "",
   // Publishable / anon key only — never use the service_role key here.
