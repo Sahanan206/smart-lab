@@ -481,7 +481,13 @@ async function boot() {
   });
 
   preloadConversionOptions();
-  await initAuth();
+  try {
+    await initAuth();
+  } catch {
+    showAuthGate();
+  }
 }
 
-boot();
+boot().catch(() => {
+  showAuthGate();
+});

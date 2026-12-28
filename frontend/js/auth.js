@@ -221,7 +221,17 @@ export async function initAuth() {
     const ctx = await ensureFirebase();
     return await new Promise((resolve) => {
       let resolved = false;
+      const timer = setTimeout(() => {
+        if (!resolved) {
+          resolved = true;
+          currentUser = null;
+          notifyHistory([]);
+          notifyAuth();
+          resolve(null);
+        }
+      }, 6000);
       ctx.authMod.onAuthStateChanged(ctx.auth, (user) => {
+        clearTimeout(timer);
         if (verifyingGoogleUser) {
           return;
         }

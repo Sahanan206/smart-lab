@@ -102,6 +102,13 @@ jobs:
       - name: Setup GitHub Pages
         uses: actions/configure-pages@v5
 
+      - name: Bust browser cache for static assets
+        run: |
+          SHORT_SHA="${GITHUB_SHA::8}"
+          sed -i "s/?v=[^\"']*/?v=${SHORT_SHA}/g" frontend/index.html
+          find frontend/js -name '*.js' -type f -exec sed -i -E "s|(from[[:space:]]+['\"]\.{1,2}/[^'\"?]+\.js)(['\"])|\1?v=${SHORT_SHA}\2|g" {} +
+          echo "Stamped frontend assets with ?v=${SHORT_SHA}"
+
       - name: Upload frontend artifact
         uses: actions/upload-pages-artifact@v3
         with:
