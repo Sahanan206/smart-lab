@@ -137,12 +137,15 @@ export function describeHistoryEntry(entry) {
         summary: `${inputs.medium ?? "Culture medium"} · ${Number(result.required_mass_g).toFixed(3)} g`,
         detail: `${inputs.volume_l} L at ${inputs.concentration_g_l} g/L${inputs.notes ? ` · ${inputs.notes}` : ""}`,
       };
-    case "growth":
+    case "growth": {
+      const label = inputs.od_label || "OD600";
+      const targetNote = inputs.target_od ? ` · target ${inputs.target_od}` : "";
       return {
         label: "Growth",
-        summary: `OD600 ${Number(inputs.initial_od).toFixed(3)} → ${Number(result.final_od).toFixed(4)}`,
-        detail: `K=${inputs.maximum_od}, r=${inputs.growth_rate} h⁻¹, ${inputs.duration_hours} h`,
+        summary: `${label} ${Number(inputs.initial_od).toFixed(3)} → ${Number(result.final_od).toFixed(4)}`,
+        detail: `K=${inputs.maximum_od}, r=${inputs.growth_rate} h⁻¹, ${inputs.duration_hours} h${targetNote}`,
       };
+    }
     default:
       return { label: type || "Calc", summary: "Saved calculation", detail: "" };
   }
