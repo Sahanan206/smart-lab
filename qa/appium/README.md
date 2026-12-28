@@ -18,3 +18,5 @@ python qa/appium/run_appium_runner.py
 ```
 
 Runs automatically on Android emulator in [`.github/workflows/android-e2e.yml`](../../.github/workflows/android-e2e.yml).
+
+Appium can create a session while the Android launcher is still foregrounded. The runner detects that state and activates `com.sahana.smartlab` before waiting for its WebView. If startup still fails, verify the APK is installed and inspect Android crash logs (`adb logcat -s AndroidRuntime:E`).

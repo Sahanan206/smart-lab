@@ -68,10 +68,13 @@ def main() -> int:
 
         try:
             driver = _connect_appium()
+            if driver.current_package != "com.sahana.smartlab":
+                driver.activate_app("com.sahana.smartlab")
             page = SmartLabAndroidPage(driver, timeout=30)
             assert page.wait_until_loaded(), (
                 f"SmartLab WebView failed to load within 30s "
-                f"(pkg={driver.current_package}, act={driver.current_activity}, "
+                f"(expected_pkg=com.sahana.smartlab, pkg={driver.current_package}, "
+                f"act={driver.current_activity}, "
                 f"error_view={page.has_error_view()})"
             )
             assert page.has_root_and_swipe(), "Native root_container / swipe_refresh missing"
