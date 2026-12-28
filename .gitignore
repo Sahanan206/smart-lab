@@ -18,6 +18,10 @@ secrets.json
 *.log
 *.pid
 
+# Generated CI test artifacts (uploaded as 30-day GitHub Actions artifacts)
+Test Results/
+appium.log
+
 # OS / Editor files
 .DS_Store
 Thumbs.db

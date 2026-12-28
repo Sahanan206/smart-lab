@@ -1,0 +1,79 @@
+name: Security Review & Performance Audit
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: read
+
+jobs:
+  security_audit:
+    name: SAST, SCA, Secrets & Load Benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect backend framework
+        run: |
+          if [ -f backend/main.py ] && grep -qi "fastapi" backend/main.py; then
+            echo "Detected backend stack: FastAPI (Python)"
+          else
+            echo "Detected generic backend stack"
+          fi
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Dependency Review (Pull Requests)
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@v4
+        continue-on-error: true
+
+      - name: Run Gitleaks secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true
+
+      - name: Run Trivy filesystem vulnerability scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          severity: 'CRITICAL,HIGH'
+          exit-code: '0'
+          format: 'table'
+        continue-on-error: true
+
+      - name: Run Semgrep SAST scan
+        uses: semgrep/semgrep-action@v1
+        with:
+          config: p/python p/javascript
+        continue-on-error: true
+
+      - name: Run backend calculation tests & security audit + baseline load benchmark
+        env:
+          API_BASE_URL: "https://smart-lab-v9i9.onrender.com"
+        run: |
+          python -m py_compile backend/__init__.py backend/calculations.py backend/main.py
+          python qa/security/run_security_audit.py --api-url "$API_BASE_URL" --bench-vus 100 --bench-duration 60
+
+      - name: Upload Vulnerability & Performance Reports (30 days)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Security-Performance-Audit-${{ github.run_number }}
+          path: Vulnerability Test Results/
+          retention-days: 30

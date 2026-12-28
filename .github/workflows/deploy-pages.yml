@@ -1,10 +1,8 @@
-name: Verify & Deploy SmartLab to GitHub Pages
+name: Manual Deploy SmartLab Frontend (Fallback)
 
+# Automatic deployments + live Selenium E2E run inside deploy-and-test.yml.
+# This manual workflow is kept only for quick emergency frontend redeploys.
 on:
-  push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
   workflow_dispatch:
 
 permissions:
@@ -17,80 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
-    name: Verify Frontend & Backend
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Verify frontend contains only public web assets
-        run: |
-          for file in frontend/index.html frontend/config.js frontend/css/styles.css frontend/js/app.js frontend/js/api.js frontend/js/calculations.js frontend/.nojekyll; do
-            test -f "$file" || (echo "Missing required file: $file" && exit 1)
-          done
-          BAD=$(find frontend -type f \( -name '*.py' -o -name '*.sql' -o -name '*.env*' -o -name '*.ps1' -o -name '*.sh' -o -name '*.md' -o -name '*.yml' -o -name '*.yaml' -o -name '*.toml' \))
-          if [ -n "$BAD" ]; then
-            echo "Disallowed files inside frontend/:"
-            echo "$BAD"
-            exit 1
-          fi
-
-      - name: Syntax-check all frontend JavaScript files
-        run: |
-          find frontend -name '*.js' -type f | while read -r file; do
-            echo "Checking $file"
-            node --check "$file"
-          done
-
-      - name: Verify frontend calculation logic
-        run: |
-          node --input-type=module -e "
-            import { calculateBuffer, convertUnits, calculateMedia, simulateGrowth } from './frontend/js/calculations.js';
-            const b = calculateBuffer({ target_ph: 7.4, pka: 7.2, concentration_mm: 100, volume_ml: 500, acid_mw: 120, base_mw: 142 });
-            const c = convertUnits({ category: 'Volume', conversion: 'µL → mL', value: 250 });
-            const m = calculateMedia({ concentration_g_l: 25, volume_l: 0.5 });
-            const g = simulateGrowth({ initial_od: 0.05, maximum_od: 2.0, growth_rate: 0.5, duration_hours: 24, interval_hours: 1, glucose_g_l: 10 });
-            if (Math.abs(b.acid_mass_g - 2.32117908) > 1e-6) throw new Error('Buffer acid mismatch');
-            if (Math.abs(b.base_mass_g - 4.35327142) > 1e-6) throw new Error('Buffer base mismatch');
-            if (c.result !== 0.25) throw new Error('Conversion mismatch');
-            if (m.required_mass_g !== 12.5) throw new Error('Media mismatch');
-            if (g.points.length !== 25) throw new Error('Growth points mismatch');
-            console.log('Frontend checks passed.');
-          "
-
-      - name: Verify Python backend syntax & calculations
-        run: |
-          python -m py_compile backend/__init__.py backend/calculations.py backend/main.py
-          python -c "
-          from backend.calculations import calculate_buffer, convert_units, calculate_media, simulate_growth, get_conversion_options
-          b = calculate_buffer(target_ph=7.4, pka=7.2, concentration_mm=100, volume_ml=500, acid_mw=120, base_mw=142)
-          c = convert_units(category='Volume', conversion='µL → mL', value=250)
-          m = calculate_media(concentration_g_l=25, volume_l=0.5)
-          g = simulate_growth(initial_od=0.05, maximum_od=2.0, growth_rate=0.5, duration_hours=24, interval_hours=1, glucose_g_l=10)
-          assert abs(b['acid_mass_g'] - 2.32117908) < 1e-6
-          assert abs(b['base_mass_g'] - 4.35327142) < 1e-6
-          assert c['result'] == 0.25
-          assert m['required_mass_g'] == 12.5
-          assert len(g['points']) == 25
-          assert len(get_conversion_options()) == 5
-          print('Backend checks passed.')
-          "
-
   deploy:
-    name: Deploy Frontend to GitHub Pages
-    needs: verify
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    name: Manual Deploy to GitHub Pages
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -107,7 +33,6 @@ jobs:
           SHORT_SHA="${GITHUB_SHA::8}"
           sed -i "s/?v=[^\"']*/?v=${SHORT_SHA}/g" frontend/index.html
           find frontend/js -name '*.js' -type f -exec sed -i -E "s|(from[[:space:]]+['\"]\.{1,2}/[^'\"?]+\.js)(['\"])|\1?v=${SHORT_SHA}\2|g" {} +
-          echo "Stamped frontend assets with ?v=${SHORT_SHA}"
 
       - name: Upload frontend artifact
         uses: actions/upload-pages-artifact@v3

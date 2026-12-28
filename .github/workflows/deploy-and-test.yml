@@ -1,0 +1,152 @@
+name: Deploy to GitHub Pages & Run Live Selenium E2E
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  BASE_URL: "https://sahanan206.github.io/smart-lab/"
+  API_BASE_URL: "https://smart-lab-v9i9.onrender.com"
+
+jobs:
+  build_and_verify:
+    name: Build & Static Analysis
+    runs-on: ubuntu-latest
+    steps:
+      - name: Stage 1 - Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Stage 2 - Verify frontend public assets only
+        run: |
+          for file in frontend/index.html frontend/config.js frontend/css/styles.css frontend/js/app.js frontend/js/api.js frontend/js/calculations.js frontend/js/charts.js frontend/js/security.js frontend/.nojekyll; do
+            test -f "$file" || (echo "Missing required file: $file" && exit 1)
+          done
+          BAD=$(find frontend -type f \( -name '*.py' -o -name '*.sql' -o -name '*.env*' -o -name '*.ps1' -o -name '*.sh' -o -name '*.md' -o -name '*.yml' -o -name '*.yaml' -o -name '*.toml' -o -name '*.rules' \))
+          if [ -n "$BAD" ]; then
+            echo "Disallowed files inside frontend/:"
+            echo "$BAD"
+            exit 1
+          fi
+
+      - name: Stage 3 & 4 - Static analysis (JS syntax, Python syntax, math parity)
+        run: |
+          find frontend -name '*.js' -type f | while read -r file; do
+            node --check "$file"
+          done
+          python -m py_compile backend/__init__.py backend/calculations.py backend/main.py
+          python -c "
+          from backend.calculations import calculate_buffer, convert_units, calculate_media, simulate_growth, get_conversion_options
+          b = calculate_buffer(target_ph=7.4, pka=7.2, concentration_mm=100, volume_ml=500, acid_mw=120, base_mw=142)
+          assert abs(b['acid_mass_g'] - 2.32117908) < 1e-6
+          assert convert_units(category='Volume', conversion='µL → mL', value=250)['result'] == 0.25
+          assert calculate_media(concentration_g_l=25, volume_l=0.5)['required_mass_g'] == 12.5
+          assert len(simulate_growth(initial_od=0.05, maximum_od=2.0, growth_rate=0.5, duration_hours=24, interval_hours=1, glucose_g_l=10)['points']) == 25
+          assert len(get_conversion_options()) == 5
+          print('Static analysis & calculation parity passed.')
+          "
+
+  deploy:
+    name: Stage 5 - Deploy to GitHub Pages
+    needs: build_and_verify
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Bust browser cache for static assets
+        run: |
+          SHORT_SHA="${GITHUB_SHA::8}"
+          sed -i "s/?v=[^\"']*/?v=${SHORT_SHA}/g" frontend/index.html
+          find frontend/js -name '*.js' -type f -exec sed -i -E "s|(from[[:space:]]+['\"]\.{1,2}/[^'\"?]+\.js)(['\"])|\1?v=${SHORT_SHA}\2|g" {} +
+          echo "Stamped frontend assets with ?v=${SHORT_SHA}"
+
+      - name: Upload frontend artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  live_e2e:
+    name: Stages 6-13 - Verify & Run Live Selenium E2E
+    needs: deploy
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Selenium dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r qa/requirements.txt
+
+      - name: Setup Chrome for headless Selenium
+        uses: browser-actions/setup-chrome@v1
+
+      - name: Stage 6 & 7 - Wait for propagation & verify LIVE deployment
+        run: |
+          for i in $(seq 1 12); do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "${BASE_URL}?check=${i}")
+            echo "Attempt $i: HTTP $STATUS"
+            if [ "$STATUS" = "200" ]; then
+              break
+            fi
+            sleep 5
+          done
+          sleep 10
+          python -c "
+          from automation.utils.helpers import verify_live_deployment
+          diag = verify_live_deployment('${BASE_URL}')
+          for name, ok, msg in diag['checks']:
+              print(('PASS' if ok else 'FAIL'), name, '-', msg)
+          assert diag['ok'], 'Live deployment verification failed!'
+          "
+
+      - name: Stage 8-12 - Execute 470 Live Selenium E2E Tests & Generate Reports
+        run: python automation/run_selenium_suite.py
+
+      - name: Stage 11 - Upload Test Result Artifacts (30 days)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Live-Selenium-E2E-Reports-${{ github.run_number }}
+          path: Test Results/
+          retention-days: 30

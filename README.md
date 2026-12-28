@@ -51,13 +51,18 @@ smart-lab/
 └── README.md
 ```
 
-## Automatic Deployment
+## Automatic Deployment & CI/CD
 
-- **Frontend → GitHub Pages:** On every push to `main`, `.github/workflows/deploy-pages.yml` checks that only public web assets exist in `frontend/`, verifies JS syntax and calculation parity, verifies Python backend syntax and calculations, and deploys `frontend/` directly to GitHub Pages.
-  - One-time GitHub setting required: **Settings → Pages → Build and deployment → Source → `GitHub Actions`**.
-- **Backend → Render:** Render auto-deploys `backend/` from `main` using `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`.
-  - Default CORS allows only `https://sahanan206.github.io`.
-  - Interactive OpenAPI docs (`/docs`, `/redoc`, `/openapi.json`) are disabled by default in production (`SMARTLAB_ENABLE_DOCS=false`).
+- **Frontend + Live Selenium E2E (`deploy-and-test.yml`):** On every push to `main`, validates frontend/backend, stamps cache-busters, deploys `frontend/` to GitHub Pages, verifies live HTTP/CSS/JS, runs **470 live Selenium tests** against `https://sahanan206.github.io/smart-lab/`, and uploads 30-day Excel/HTML/JSON/Markdown/Screenshot artifacts.
+- **Security & Load Audit (`security-review.yml`):** Runs Gitleaks, Trivy, Semgrep, Dependency Review, **470 security/API/DAST test cases**, and a **100-VU baseline load benchmark** — uploads `Vulnerability Test Results/` for 30 days.
+- **Android Appium E2E (`android-e2e.yml`):** Builds debug APK, starts Android Emulator + Appium server, runs **510 Appium test cases**, and uploads APK + Excel/HTML/JSON/Markdown reports for 30 days.
+- **Backend → Render:** Auto-deploys `backend/` from `main` using `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`.
+
+### Audit & Performance Deliverables
+
+- [`Vulnerability Test Results/`](Vulnerability%20Test%20Results/) — `backend-inventory.md`, `security-review.md`, `executive-summary.md`, `dependency-report.md`, `performance-report.md`, `remediation-guide.md`, `endpoint-inventory.xlsx`, `findings.xlsx` (6 sheets), `test-cases.xlsx` (470 cases), `k6-load-test.js`, `artillery-load-test.yml`, `jmeter-test-plan.jmx`.
+- [`automation/`](automation/README.md) — Live Selenium POM framework (470 cases).
+- [`qa/appium/`](qa/appium/README.md) — Android Appium POM framework (510 cases).
 
 ## Run Locally
 
