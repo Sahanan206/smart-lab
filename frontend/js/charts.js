@@ -29,7 +29,7 @@ export function renderGrowthChart(canvas, points, { logScale = false } = {}) {
       datasets: [
         {
           label: "Simulated OD600",
-          data: points.map((p) => p.od600),
+          data: points.map((p) => (logScale ? Math.max(p.od600, 1e-6) : p.od600)),
           borderColor: "#39C6A0",
           backgroundColor: gradient,
           borderWidth: 2.5,

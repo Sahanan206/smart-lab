@@ -4,7 +4,7 @@
 
 import { runCalculation } from "../api.js";
 import { BUFFER_PRESETS } from "../calculations.js";
-import { downloadCsv, escapeHtml, showToast } from "../utils.js";
+import { copyToClipboard, downloadCsv, escapeHtml, formatRatio, showToast } from "../utils.js";
 
 const DEFAULT_INPUTS = {
   target_ph: 7.4,
@@ -69,6 +69,7 @@ export function renderBuffer(container, ctx, presetInputs = null) {
         </div>
         <div class="action-row">
           <button type="submit" class="btn" id="b-submit">Calculate buffer quantities</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="b-reset">Reset defaults</button>
         </div>
       </form>
     </section>
@@ -118,12 +119,18 @@ export function renderBuffer(container, ctx, presetInputs = null) {
       const acidPct = data.acid_fraction * 100;
       const basePct = data.base_fraction * 100;
       const totalMass = data.acid_mass_g + data.base_mass_g;
+      const delta = Math.abs(inputs.target_ph - inputs.pka);
+      const capacityWarning =
+        delta > 1.0
+          ? `<div class="callout warn" style="margin-top:0;"><strong>Buffering range note:</strong> Target pH (${inputs.target_ph}) is ${delta.toFixed(2)} units away from pKa (${inputs.pka}). Buffers work best within pKa ± 1.0.</div>`
+          : "";
 
       out.innerHTML = `
+        ${capacityWarning}
         <section class="grid-3">
           <div class="result-panel">
             <div class="result-label">Base : Acid Molar Ratio</div>
-            <div class="result-value">${data.base_to_acid_ratio.toFixed(4)} : 1</div>
+            <div class="result-value">${formatRatio(data.base_to_acid_ratio)} : 1</div>
             <div class="result-note">10^(pH − pKa) = 10^(${(inputs.target_ph - inputs.pka).toFixed(2)})</div>
           </div>
           <div class="result-panel">
@@ -188,10 +195,22 @@ export function renderBuffer(container, ctx, presetInputs = null) {
           </div>
 
           <div class="action-row" style="margin-top:16px;">
+            <button type="button" class="btn btn-secondary btn-sm" id="b-copy">Copy recipe</button>
             <button type="button" class="btn btn-secondary btn-sm" id="b-csv">Download CSV</button>
           </div>
         </section>
       `;
+
+      out.querySelector("#b-copy").addEventListener("click", () => {
+        const recipe = [
+          `SmartLab Buffer Recipe (${inputs.concentration_mm} mM, ${inputs.volume_ml} mL, pH ${inputs.target_ph}, pKa ${inputs.pka})`,
+          `Base:Acid ratio: ${formatRatio(data.base_to_acid_ratio)} : 1`,
+          `Acid form: ${data.acid_mass_g.toFixed(4)} g (${data.acid_amount_mmol.toFixed(3)} mmol, ${acidPct.toFixed(2)}%)`,
+          `Conjugate base: ${data.base_mass_g.toFixed(4)} g (${data.base_amount_mmol.toFixed(3)} mmol, ${basePct.toFixed(2)}%)`,
+          `Total solute mass: ${totalMass.toFixed(4)} g`,
+        ].join("\n");
+        copyToClipboard(recipe, "Buffer recipe copied.");
+      });
 
       out.querySelector("#b-csv").addEventListener("click", () => {
         downloadCsv(
@@ -222,6 +241,12 @@ export function renderBuffer(container, ctx, presetInputs = null) {
         calculate(true);
       }
     });
+  });
+
+  container.querySelector("#b-reset").addEventListener("click", () => {
+    applyInputs(DEFAULT_INPUTS);
+    calculate(false);
+    showToast("Defaults restored.");
   });
 
   form.addEventListener("submit", (e) => {

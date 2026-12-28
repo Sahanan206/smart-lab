@@ -4,7 +4,7 @@
 
 import { runCalculation } from "../api.js";
 import { MEDIA_PRESETS } from "../calculations.js";
-import { downloadCsv, escapeHtml, formatTimestamp, showToast } from "../utils.js";
+import { copyToClipboard, downloadCsv, escapeHtml, formatTimestamp, showToast } from "../utils.js";
 
 export function renderMedia(container, ctx, presetInputs = null) {
   const mediaNames = Object.keys(MEDIA_PRESETS);
@@ -48,6 +48,7 @@ export function renderMedia(container, ctx, presetInputs = null) {
 
       <div class="action-row">
         <button type="button" class="btn" id="m-create">Create preparation record</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="m-copy">Copy recipe</button>
       </div>
     </section>
 
@@ -126,7 +127,7 @@ export function renderMedia(container, ctx, presetInputs = null) {
         </div>
         <div class="table-wrap">
           <table>
-            <thead>
+              <thead>
               <tr>
                 <th>Created</th>
                 <th>Medium</th>
@@ -134,12 +135,13 @@ export function renderMedia(container, ctx, presetInputs = null) {
                 <th>Volume (L)</th>
                 <th>Required Mass (g)</th>
                 <th>Notes</th>
+                <th></th>
               </tr>
             </thead>
             <tbody>
               ${createdRecords
                 .map(
-                  (r) => `
+                  (r, idx) => `
                 <tr>
                   <td>${escapeHtml(formatTimestamp(r.created))}</td>
                   <td><strong>${escapeHtml(r.medium)}</strong></td>
@@ -147,6 +149,7 @@ export function renderMedia(container, ctx, presetInputs = null) {
                   <td>${r.volume_l}</td>
                   <td style="color:var(--accent);font-weight:700;">${r.required_mass_g.toFixed(3)}</td>
                   <td>${escapeHtml(r.notes || "—")}</td>
+                  <td><button type="button" class="btn-link" data-rm-row="${idx}" style="color:var(--danger);">Remove</button></td>
                 </tr>`,
                 )
                 .join("")}
@@ -172,6 +175,13 @@ export function renderMedia(container, ctx, presetInputs = null) {
       showToast("Media preparation CSV downloaded.");
     });
 
+    recordsBox.querySelectorAll("[data-rm-row]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        createdRecords.splice(Number(btn.dataset.rmRow), 1);
+        renderRecords();
+      });
+    });
+
     recordsBox.querySelector("#m-clear").addEventListener("click", () => {
       createdRecords = [];
       renderRecords();
@@ -185,6 +195,28 @@ export function renderMedia(container, ctx, presetInputs = null) {
   });
   concInput.addEventListener("input", calculate);
   volInput.addEventListener("input", calculate);
+
+  notesInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      container.querySelector("#m-create").click();
+    }
+  });
+
+  container.querySelector("#m-copy").addEventListener("click", () => {
+    if (!latest) return;
+    const notes = notesInput.value.trim();
+    const text = [
+      `SmartLab Media Recipe — ${latest.inputs.medium}`,
+      `Concentration: ${latest.inputs.concentration_g_l} g/L`,
+      `Volume: ${latest.inputs.volume_l} L (${(latest.inputs.volume_l * 1000).toFixed(0)} mL)`,
+      `Required dehydrated medium: ${latest.result.required_mass_g.toFixed(3)} g`,
+      notes ? `Notes: ${notes}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    copyToClipboard(text, "Media recipe copied.");
+  });
 
   container.querySelector("#m-create").addEventListener("click", async () => {
     if (!latest) return;

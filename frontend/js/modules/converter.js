@@ -92,9 +92,9 @@ export function renderConverter(container, ctx, presetInputs = null) {
               return `
                 <tr>
                   <td><strong>${escapeHtml(label)}</strong></td>
-                  <td>${formatNumber(value)} ${escapeHtml(spec.source_unit)}</td>
+                  <td>${Number.isFinite(value) ? `${formatNumber(value)} ${escapeHtml(spec.source_unit)}` : "—"}</td>
                   <td>× ${formatNumber(spec.factor)}</td>
-                  <td style="color:var(--accent);font-weight:700;">${formatNumber(res)} ${escapeHtml(spec.target_unit)}</td>
+                  <td style="color:var(--accent);font-weight:700;">${Number.isFinite(res) ? `${formatNumber(res)} ${escapeHtml(spec.target_unit)}` : "—"}</td>
                 </tr>`;
             })
             .join("")}
@@ -123,6 +123,7 @@ export function renderConverter(container, ctx, presetInputs = null) {
     const value = parseFloat(valInput.value);
     if (!Number.isFinite(value)) {
       latest = null;
+      if (autoSaveTimer) clearTimeout(autoSaveTimer);
       out.innerHTML = `<div class="callout warn">Enter a valid numeric value to convert.</div>`;
       updateReference(cat, NaN);
       return;

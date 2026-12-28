@@ -18,7 +18,7 @@ smart-lab/
 │   ├── calculations.py       # Validated scientific calculation engine
 │   ├── main.py               # FastAPI server with strict CORS, security headers, disabled /docs in prod
 │   ├── requirements.txt      # Python dependencies
-│   ├── firestore.rules       # Firebase Firestore Security Rules (owner-scoped)
+│   ├── database.rules.json   # Firebase Realtime Database Rules (strict per-user isolation)
 │   ├── .env.example          # Environment variable template
 │   └── README.md             # Backend run & Render deployment notes
 ├── frontend/                 # Public static SPA (only web assets — deployed to GitHub Pages)

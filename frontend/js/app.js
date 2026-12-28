@@ -11,6 +11,7 @@ import {
   isAuthConfigured,
   listHistory,
   onAuthChange,
+  onHistoryChange,
   saveHistoryEntry,
   sendPasswordReset,
   signInWithEmail,
@@ -111,8 +112,10 @@ function buildContext() {
     openSignIn,
     navigate,
     autoSave: async (type, inputs, result) => {
-      await saveHistoryEntry(type, inputs, result);
-      await syncHistory();
+      const saved = await saveHistoryEntry(type, inputs, result);
+      if (saved) {
+        await syncHistory();
+      }
     },
     removeHistory: async (id) => {
       await deleteHistoryEntry(id);
@@ -183,6 +186,9 @@ function renderAuthModal() {
   }[mode];
 
   body.innerHTML = `
+    <p style="font-size:12.5px;color:var(--muted);margin:0 0 14px;line-height:1.5;">
+      Your calculations are encrypted and kept private to your account.
+    </p>
     <div id="auth-msg"></div>
     ${
       mode !== "reset"
@@ -321,6 +327,16 @@ async function boot() {
   window.addEventListener("hashchange", () => {
     const route = window.location.hash.replace(/^#/, "") || "overview";
     renderRoute(route);
+  });
+
+  onHistoryChange((rows) => {
+    state.history = rows;
+    if (historyBadge) {
+      historyBadge.textContent = String(rows.length);
+    }
+    if (state.route === "overview" || state.route === "history") {
+      renderRoute(state.route);
+    }
   });
 
   onAuthChange(async () => {

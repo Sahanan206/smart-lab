@@ -1,0 +1,21 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "users": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid",
+        "profile": {
+          ".validate": "newData.hasChildren(['iv', 'ct', 'updated_at']) && newData.child('iv').isString() && newData.child('ct').isString() && newData.child('updated_at').isString()"
+        },
+        "calculations": {
+          ".indexOn": ["created_at"],
+          "$calcId": {
+            ".validate": "newData.hasChildren(['v', 'alg', 'iv', 'ct', 'calculation_type', 'created_at']) && newData.child('v').isNumber() && newData.child('alg').val() === 'AES-GCM-256' && newData.child('iv').isString() && newData.child('ct').isString() && newData.child('created_at').isString() && (newData.child('calculation_type').val() === 'buffer' || newData.child('calculation_type').val() === 'conversion' || newData.child('calculation_type').val() === 'media' || newData.child('calculation_type').val() === 'growth')"
+          }
+        }
+      }
+    }
+  }
+}

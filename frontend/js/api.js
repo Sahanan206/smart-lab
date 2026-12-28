@@ -1,5 +1,6 @@
 /**
- * Calculation client with automatic fallback to local validated math.
+ * Calculation client with automatic fallback to local validated math
+ * and automatic retry cooldown if the remote server is waking up.
  */
 
 import {
@@ -11,11 +12,12 @@ import {
 } from "./calculations.js";
 
 const API_BASE_URL = String(window.SMARTLAB_CONFIG?.API_BASE_URL || "").trim().replace(/\/+$/, "");
+const RETRY_COOLDOWN_MS = 60_000;
 
 let conversionOptions = CONVERSIONS;
-let apiAvailable = Boolean(API_BASE_URL);
+let retryAfter = 0;
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -35,7 +37,7 @@ export async function preloadConversionOptions() {
     const res = await fetchWithTimeout(`${API_BASE_URL}/api/v1/conversions/options`, {}, 15000);
     if (res.ok) {
       conversionOptions = await res.json();
-      apiAvailable = true;
+      retryAfter = 0;
     }
   } catch {
     conversionOptions = CONVERSIONS;
@@ -59,18 +61,19 @@ function runLocal(route, payload) {
 }
 
 export async function runCalculation(route, payload) {
-  if (API_BASE_URL && apiAvailable) {
+  if (API_BASE_URL && Date.now() >= retryAfter) {
     try {
       const res = await fetchWithTimeout(
         `${API_BASE_URL}/api/v1/${route}`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json; charset=utf-8" },
           body: JSON.stringify(payload),
         },
         10000,
       );
       if (res.ok) {
+        retryAfter = 0;
         return await res.json();
       }
       if (res.status === 422) {
@@ -87,7 +90,7 @@ export async function runCalculation(route, payload) {
       ) {
         throw err;
       }
-      apiAvailable = false;
+      retryAfter = Date.now() + RETRY_COOLDOWN_MS;
       return runLocal(route, payload);
     }
   }

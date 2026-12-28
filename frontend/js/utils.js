@@ -12,7 +12,11 @@ export function escapeHtml(value) {
 }
 
 export function csvCell(value) {
-  const s = String(value ?? "");
+  let s = String(value ?? "");
+  // Prevent CSV formula injection when opened in spreadsheet apps.
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
   if (/[",\n\r]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
@@ -51,6 +55,34 @@ export function formatNumber(value, maxDecimals = 6) {
     return value.toExponential(4);
   }
   return Number(value).toLocaleString(undefined, { maximumFractionDigits: maxDecimals });
+}
+
+export function formatRatio(value) {
+  if (!Number.isFinite(value)) return "—";
+  if (value >= 1e5 || (value > 0 && value < 1e-4)) {
+    return value.toExponential(3);
+  }
+  return value.toFixed(4);
+}
+
+export async function copyToClipboard(text, successMsg = "Copied to clipboard.") {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    showToast(successMsg);
+  } catch {
+    showToast("Could not copy to clipboard.", "error");
+  }
 }
 
 export function formatTimestamp(iso) {

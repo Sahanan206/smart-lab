@@ -4,7 +4,7 @@
 
 import { runCalculation } from "../api.js";
 import { destroyGrowthChart, renderGrowthChart } from "../charts.js";
-import { downloadCsv, escapeHtml, showToast } from "../utils.js";
+import { copyToClipboard, downloadCsv, escapeHtml, showToast } from "../utils.js";
 
 const DEFAULT_INPUTS = {
   initial_od: 0.05,
@@ -104,11 +104,14 @@ export function renderGrowth(container, ctx, presetInputs = null) {
     return true;
   }
 
-  function drawChart() {
+  function drawChart(attempt = 0) {
     if (!latest) return;
     const canvas = out.querySelector("#g-canvas");
-    if (canvas) {
+    if (!canvas) return;
+    if (typeof window.Chart !== "undefined") {
       renderGrowthChart(canvas, latest.result.points, { logScale });
+    } else if (attempt < 15) {
+      setTimeout(() => drawChart(attempt + 1), 200);
     }
   }
 
@@ -131,6 +134,7 @@ export function renderGrowth(container, ctx, presetInputs = null) {
       const points = data.points;
       const finalPt = points[points.length - 1];
       const doublingTime = Math.LN2 / inputs.growth_rate;
+      const t50 = points.find((p) => p.od600 >= 0.5 * inputs.maximum_od);
       const t90 = points.find((p) => p.od600 >= 0.9 * inputs.maximum_od);
 
       out.innerHTML = `
@@ -146,14 +150,14 @@ export function renderGrowth(container, ctx, presetInputs = null) {
             <div class="result-note">ln(2) / r (exponential phase)</div>
           </div>
           <div class="result-panel">
-            <div class="result-label">90% Carrying Capacity</div>
-            <div class="result-value">${t90 ? `${t90.time_hours.toFixed(1)} h` : "Not reached"}</div>
-            <div class="result-note">OD600 ≥ ${(0.9 * inputs.maximum_od).toFixed(2)}</div>
+            <div class="result-label">Midpoint (t<sub>50</sub>)</div>
+            <div class="result-value">${t50 ? `${t50.time_hours.toFixed(1)} h` : "Not reached"}</div>
+            <div class="result-note">50% of max (${(0.5 * inputs.maximum_od).toFixed(2)})</div>
           </div>
           <div class="result-panel">
-            <div class="result-label">Data Points</div>
-            <div class="result-value">${points.length}</div>
-            <div class="result-note">Range ${inputs.initial_od} → ${inputs.maximum_od}</div>
+            <div class="result-label">90% Carrying Capacity</div>
+            <div class="result-value">${t90 ? `${t90.time_hours.toFixed(1)} h` : "Not reached"}</div>
+            <div class="result-note">${points.length} data points</div>
           </div>
         </section>
 
@@ -174,6 +178,7 @@ export function renderGrowth(container, ctx, presetInputs = null) {
             <canvas id="g-canvas"></canvas>
           </div>
           <div class="action-row" style="margin-top:16px;">
+            <button type="button" class="btn btn-secondary btn-sm" id="g-copy">Copy summary</button>
             <button type="button" class="btn btn-secondary btn-sm" id="g-csv">Download simulation CSV</button>
           </div>
         </section>
@@ -221,6 +226,17 @@ export function renderGrowth(container, ctx, presetInputs = null) {
         });
       });
 
+      out.querySelector("#g-copy").addEventListener("click", () => {
+        const text = [
+          `SmartLab Microbial Growth Simulation`,
+          `Initial OD600: ${inputs.initial_od} | Max OD600: ${inputs.maximum_od} | Rate: ${inputs.growth_rate} h⁻¹`,
+          `Duration: ${inputs.duration_hours} h (interval ${inputs.interval_hours} h) | Glucose: ${inputs.glucose_g_l} g/L`,
+          `Final OD600: ${finalPt.od600.toFixed(4)} | Doubling time: ${doublingTime.toFixed(2)} h`,
+          `t50: ${t50 ? `${t50.time_hours.toFixed(1)} h` : "Not reached"} | t90: ${t90 ? `${t90.time_hours.toFixed(1)} h` : "Not reached"}`,
+        ].join("\n");
+        copyToClipboard(text, "Growth summary copied.");
+      });
+
       out.querySelector("#g-csv").addEventListener("click", () => {
         downloadCsv(
           "smartlab_growth_simulation.csv",
@@ -230,11 +246,7 @@ export function renderGrowth(container, ctx, presetInputs = null) {
         showToast("Growth simulation CSV downloaded.");
       });
 
-      if (typeof window.Chart !== "undefined") {
-        drawChart();
-      } else {
-        setTimeout(drawChart, 250);
-      }
+      drawChart(0);
     } catch (err) {
       latest = null;
       destroyGrowthChart();

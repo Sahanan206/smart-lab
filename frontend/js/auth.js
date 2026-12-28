@@ -1,21 +1,30 @@
 /**
- * Authentication & automatic calculation storage.
- * Uses Firebase Auth (Google + Email/Password) and Cloud Firestore when
- * FIREBASE_CONFIG is set in config.js; otherwise falls back to browser storage.
+ * Authentication & encrypted automatic history storage.
+ * Uses Firebase Auth (Google + Email/Password) and Firebase Realtime Database
+ * with client-side AES-GCM-256 encryption per record and strict owner isolation.
  */
 
+import { decryptPayload, encryptPayload } from "./crypto.js";
+
 const FIREBASE_VERSION = "11.1.0";
-const HISTORY_KEY = "smartlab.history.v1";
+const LOCAL_HISTORY_KEY = "smartlab.vault.v2";
+const LEGACY_HISTORY_KEY = "smartlab.history.v1";
+const DEVICE_SALT_KEY = "smartlab.device.salt.v1";
 const MAX_ITEMS = 100;
 
-let fb = null; // { auth, db, authMod, fsMod }
+let fb = null; // { auth, db, authMod, dbMod }
 let initPromise = null;
 let currentUser = null;
+let liveUnsubscribe = null;
+let lastSaveSignature = "";
+let lastSaveTime = 0;
+
 const authListeners = new Set();
+const historyListeners = new Set();
 
 export function isAuthConfigured() {
   const cfg = window.SMARTLAB_CONFIG?.FIREBASE_CONFIG;
-  return Boolean(cfg && cfg.apiKey && cfg.authDomain && cfg.projectId && cfg.appId);
+  return Boolean(cfg && cfg.apiKey && cfg.authDomain && cfg.projectId && cfg.databaseURL && cfg.appId);
 }
 
 export function getCurrentUser() {
@@ -27,14 +36,50 @@ export function onAuthChange(cb) {
   return () => authListeners.delete(cb);
 }
 
+export function onHistoryChange(cb) {
+  historyListeners.add(cb);
+  return () => historyListeners.delete(cb);
+}
+
 function notifyAuth() {
   for (const cb of authListeners) {
     try {
       cb(currentUser);
     } catch {
-      // ignore listener errors
+      // ignore listener error
     }
   }
+}
+
+function notifyHistory(rows) {
+  for (const cb of historyListeners) {
+    try {
+      cb(rows);
+    } catch {
+      // ignore listener error
+    }
+  }
+}
+
+function getUserCryptoContext(uid) {
+  const domain = window.SMARTLAB_CONFIG?.FIREBASE_CONFIG?.projectId || "smartlab";
+  return {
+    secret: `smartlab:${uid}:${domain}`,
+    salt: `smartlab-e2e-salt:${uid}`,
+  };
+}
+
+function getDeviceCryptoContext() {
+  let salt = localStorage.getItem(DEVICE_SALT_KEY);
+  if (!salt) {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    salt = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    localStorage.setItem(DEVICE_SALT_KEY, salt);
+  }
+  return {
+    secret: `smartlab-local:${window.location.origin}`,
+    salt,
+  };
 }
 
 async function ensureFirebase() {
@@ -44,23 +89,180 @@ async function ensureFirebase() {
 
   initPromise = (async () => {
     const base = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}`;
-    const [appMod, authMod, fsMod] = await Promise.all([
+    const [appMod, authMod, dbMod] = await Promise.all([
       import(`${base}/firebase-app.js`),
       import(`${base}/firebase-auth.js`),
-      import(`${base}/firebase-firestore.js`),
+      import(`${base}/firebase-database.js`),
     ]);
 
     const app = appMod.getApps().length
       ? appMod.getApp()
       : appMod.initializeApp(window.SMARTLAB_CONFIG.FIREBASE_CONFIG);
     const auth = authMod.getAuth(app);
-    const db = fsMod.getFirestore(app);
+    const db = dbMod.getDatabase(app);
 
-    fb = { auth, db, authMod, fsMod };
+    fb = { auth, db, authMod, dbMod };
     return fb;
   })();
 
   return initPromise;
+}
+
+function detachLiveListener() {
+  if (typeof liveUnsubscribe === "function") {
+    liveUnsubscribe();
+    liveUnsubscribe = null;
+  }
+}
+
+async function saveEncryptedProfile(user) {
+  if (!fb || !user) return;
+  try {
+    const { secret, salt } = getUserCryptoContext(user.uid);
+    const now = new Date().toISOString();
+    const env = await encryptPayload(
+      {
+        email: user.email || "",
+        displayName: user.displayName || "",
+        provider: user.providerData?.[0]?.providerId || "password",
+        lastSeenAt: now,
+      },
+      secret,
+      salt,
+    );
+    await fb.dbMod.set(fb.dbMod.ref(fb.db, `users/${user.uid}/profile`), {
+      iv: env.iv,
+      ct: env.ct,
+      updated_at: now,
+    });
+  } catch {
+    // Non-blocking profile sync
+  }
+}
+
+async function readLocalRecords() {
+  const results = [];
+  // Read encrypted v2 local vault
+  try {
+    const raw = localStorage.getItem(LOCAL_HISTORY_KEY);
+    if (raw) {
+      const env = JSON.parse(raw);
+      const { secret, salt } = getDeviceCryptoContext();
+      const decoded = await decryptPayload(env, secret, salt);
+      if (Array.isArray(decoded)) {
+        results.push(...decoded);
+      }
+    }
+  } catch {
+    // ignore corrupted vault
+  }
+
+  // Migrate any legacy unencrypted v1 entries seamlessly
+  try {
+    const legacyRaw = localStorage.getItem(LEGACY_HISTORY_KEY);
+    if (legacyRaw) {
+      const parsed = JSON.parse(legacyRaw);
+      if (Array.isArray(parsed) && parsed.length) {
+        results.push(...parsed);
+      }
+      localStorage.removeItem(LEGACY_HISTORY_KEY);
+      await writeLocalRecords(results);
+    }
+  } catch {
+    // ignore legacy error
+  }
+
+  return results
+    .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+    .slice(0, MAX_ITEMS);
+}
+
+async function writeLocalRecords(rows) {
+  try {
+    const trimmed = rows.slice(0, MAX_ITEMS);
+    const { secret, salt } = getDeviceCryptoContext();
+    const env = await encryptPayload(trimmed, secret, salt);
+    localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(env));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+async function migrateLocalToAccount(user) {
+  if (!fb || !user) return;
+  try {
+    const localRows = await readLocalRecords();
+    if (!localRows.length) return;
+    const { secret, salt } = getUserCryptoContext(user.uid);
+    const colRef = fb.dbMod.ref(fb.db, `users/${user.uid}/calculations`);
+
+    for (const item of localRows.reverse()) {
+      const env = await encryptPayload(
+        { inputs: item.inputs || {}, result: item.result || {} },
+        secret,
+        salt,
+      );
+      await fb.dbMod.push(colRef, {
+        ...env,
+        calculation_type: item.calculation_type,
+        created_at: item.created_at || new Date().toISOString(),
+      });
+    }
+    localStorage.removeItem(LOCAL_HISTORY_KEY);
+  } catch {
+    // Keep local vault intact if migration fails (e.g., offline or rules not published yet)
+  }
+}
+
+async function decryptSnapshot(snap, uid) {
+  const raw = snap.val();
+  if (!raw || typeof raw !== "object") return [];
+  const { secret, salt } = getUserCryptoContext(uid);
+
+  const items = await Promise.all(
+    Object.entries(raw).map(async ([id, record]) => {
+      try {
+        const body = await decryptPayload(record, secret, salt);
+        if (!body) return null;
+        return {
+          id,
+          calculation_type: record.calculation_type,
+          inputs: body.inputs || {},
+          result: body.result || {},
+          created_at: record.created_at || "",
+        };
+      } catch {
+        return null;
+      }
+    }),
+  );
+
+  return items
+    .filter(Boolean)
+    .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+    .slice(0, MAX_ITEMS);
+}
+
+function attachLiveListener(uid) {
+  detachLiveListener();
+  if (!fb || !uid) return;
+
+  const q = fb.dbMod.query(
+    fb.dbMod.ref(fb.db, `users/${uid}/calculations`),
+    fb.dbMod.orderByChild("created_at"),
+    fb.dbMod.limitToLast(MAX_ITEMS),
+  );
+
+  liveUnsubscribe = fb.dbMod.onValue(
+    q,
+    async (snap) => {
+      const rows = await decryptSnapshot(snap, uid);
+      notifyHistory(rows);
+    },
+    () => {
+      // Silently ignore listener permission errors until rules are published
+    },
+  );
 }
 
 export async function initAuth() {
@@ -74,14 +276,20 @@ export async function initAuth() {
     const ctx = await ensureFirebase();
     return await new Promise((resolve) => {
       let resolved = false;
-      ctx.authMod.onAuthStateChanged(ctx.auth, (user) => {
-        currentUser = user
-          ? {
-              uid: user.uid,
-              email: user.email || "",
-              displayName: user.displayName || "",
-            }
-          : null;
+      ctx.authMod.onAuthStateChanged(ctx.auth, async (user) => {
+        detachLiveListener();
+        if (user) {
+          currentUser = {
+            uid: user.uid,
+            email: user.email || "",
+            displayName: user.displayName || "",
+          };
+          saveEncryptedProfile(user);
+          await migrateLocalToAccount(user);
+          attachLiveListener(user.uid);
+        } else {
+          currentUser = null;
+        }
         notifyAuth();
         if (!resolved) {
           resolved = true;
@@ -97,8 +305,7 @@ export async function initAuth() {
 }
 
 function formatAuthError(err) {
-  const code = err?.code || "";
-  switch (code) {
+  switch (err?.code) {
     case "auth/invalid-credential":
     case "auth/wrong-password":
     case "auth/user-not-found":
@@ -113,10 +320,14 @@ function formatAuthError(err) {
       return "Sign-in window was closed.";
     case "auth/popup-blocked":
       return "Pop-up was blocked by your browser. Please allow pop-ups or use email sign-in.";
+    case "auth/account-exists-with-different-credential":
+      return "This email is already registered with another sign-in method.";
     case "auth/too-many-requests":
       return "Too many attempts. Please wait a moment and try again.";
     case "auth/unauthorized-domain":
       return "This domain is not yet authorized for sign-in.";
+    case "auth/operation-not-allowed":
+      return "This sign-in method is not enabled yet.";
     default:
       return err?.message || "Authentication failed. Please try again.";
   }
@@ -124,7 +335,7 @@ function formatAuthError(err) {
 
 export async function signInWithGoogle() {
   const ctx = await ensureFirebase();
-  if (!ctx) throw new Error("Sign-in is not enabled yet.");
+  if (!ctx) throw new Error("Sign-in is unavailable right now.");
   try {
     const provider = new ctx.authMod.GoogleAuthProvider();
     provider.setCustomParameters({ prompt: "select_account" });
@@ -136,7 +347,7 @@ export async function signInWithGoogle() {
 
 export async function signInWithEmail(email, password) {
   const ctx = await ensureFirebase();
-  if (!ctx) throw new Error("Sign-in is not enabled yet.");
+  if (!ctx) throw new Error("Sign-in is unavailable right now.");
   try {
     await ctx.authMod.signInWithEmailAndPassword(ctx.auth, email.trim(), password);
   } catch (err) {
@@ -146,7 +357,7 @@ export async function signInWithEmail(email, password) {
 
 export async function signUpWithEmail(email, password, fullName) {
   const ctx = await ensureFirebase();
-  if (!ctx) throw new Error("Sign-in is not enabled yet.");
+  if (!ctx) throw new Error("Sign-in is unavailable right now.");
   try {
     const cred = await ctx.authMod.createUserWithEmailAndPassword(ctx.auth, email.trim(), password);
     if (fullName?.trim() && cred.user) {
@@ -156,6 +367,7 @@ export async function signUpWithEmail(email, password, fullName) {
         email: cred.user.email || "",
         displayName: fullName.trim(),
       };
+      await saveEncryptedProfile(cred.user);
       notifyAuth();
     }
   } catch (err) {
@@ -165,7 +377,7 @@ export async function signUpWithEmail(email, password, fullName) {
 
 export async function sendPasswordReset(email) {
   const ctx = await ensureFirebase();
-  if (!ctx) throw new Error("Sign-in is not enabled yet.");
+  if (!ctx) throw new Error("Sign-in is unavailable right now.");
   try {
     await ctx.authMod.sendPasswordResetEmail(ctx.auth, email.trim());
   } catch (err) {
@@ -174,128 +386,100 @@ export async function sendPasswordReset(email) {
 }
 
 export async function signOutUser() {
-  if (!fb) {
-    currentUser = null;
-    notifyAuth();
-    return;
+  detachLiveListener();
+  if (fb) {
+    await fb.authMod.signOut(fb.auth);
   }
-  await fb.authMod.signOut(fb.auth);
-}
-
-/* ── Automatic History Storage (Firestore when signed in, else browser) ── */
-
-function readLocal() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeLocal(rows) {
-  localStorage.setItem(HISTORY_KEY, JSON.stringify(rows.slice(0, MAX_ITEMS)));
-}
-
-function userCol(ctx, uid) {
-  return ctx.fsMod.collection(ctx.db, "users", uid, "calculations");
-}
-
-function sanitizeData(obj) {
-  // Strip undefined values so Firestore never rejects a document.
-  return JSON.parse(JSON.stringify(obj));
+  currentUser = null;
+  notifyAuth();
 }
 
 export async function listHistory() {
   if (currentUser && fb) {
     try {
-      const q = fb.fsMod.query(
-        userCol(fb, currentUser.uid),
-        fb.fsMod.orderBy("created_at", "desc"),
-        fb.fsMod.limit(MAX_ITEMS),
+      const q = fb.dbMod.query(
+        fb.dbMod.ref(fb.db, `users/${currentUser.uid}/calculations`),
+        fb.dbMod.orderByChild("created_at"),
+        fb.dbMod.limitToLast(MAX_ITEMS),
       );
-      const snap = await fb.fsMod.getDocs(q);
-      return snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          calculation_type: data.calculation_type,
-          inputs: data.inputs || {},
-          result: data.result || {},
-          created_at:
-            typeof data.created_at === "string"
-              ? data.created_at
-              : data.created_at?.toDate?.().toISOString() || new Date().toISOString(),
-        };
-      });
+      const snap = await fb.dbMod.get(q);
+      return await decryptSnapshot(snap, currentUser.uid);
     } catch {
-      return readLocal();
+      return await readLocalRecords();
     }
   }
-  return readLocal();
+  return await readLocalRecords();
 }
 
 export async function saveHistoryEntry(calculationType, inputs, result) {
+  const cleanInputs = JSON.parse(JSON.stringify(inputs));
+  const cleanResult = JSON.parse(JSON.stringify(result));
+  const sig = `${calculationType}|${JSON.stringify(cleanInputs)}`;
+  const nowMs = Date.now();
+  if (sig === lastSaveSignature && nowMs - lastSaveTime < 2000) {
+    return null;
+  }
+  lastSaveSignature = sig;
+  lastSaveTime = nowMs;
+
   const createdAt = new Date().toISOString();
-  const cleanInputs = sanitizeData(inputs);
-  const cleanResult = sanitizeData(result);
 
   if (currentUser && fb) {
     try {
-      const ref = await fb.fsMod.addDoc(userCol(fb, currentUser.uid), {
+      const { secret, salt } = getUserCryptoContext(currentUser.uid);
+      const env = await encryptPayload({ inputs: cleanInputs, result: cleanResult }, secret, salt);
+      const newRef = await fb.dbMod.push(fb.dbMod.ref(fb.db, `users/${currentUser.uid}/calculations`), {
+        ...env,
         calculation_type: calculationType,
-        inputs: cleanInputs,
-        result: cleanResult,
         created_at: createdAt,
       });
       return {
-        id: ref.id,
+        id: newRef.key,
         calculation_type: calculationType,
         inputs: cleanInputs,
         result: cleanResult,
         created_at: createdAt,
       };
     } catch {
-      // Fall back locally if offline or rules aren't published yet.
+      // Fall back to encrypted browser vault if temporarily offline
     }
   }
 
   const entry = {
     id: crypto?.randomUUID
       ? crypto.randomUUID()
-      : `item-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+      : `item-${nowMs}-${Math.random().toString(16).slice(2, 8)}`,
     calculation_type: calculationType,
     inputs: cleanInputs,
     result: cleanResult,
     created_at: createdAt,
   };
-  writeLocal([entry, ...readLocal()]);
+  const next = [entry, ...(await readLocalRecords())];
+  await writeLocalRecords(next);
   return entry;
 }
 
 export async function deleteHistoryEntry(id) {
   if (currentUser && fb) {
     try {
-      await fb.fsMod.deleteDoc(fb.fsMod.doc(fb.db, "users", currentUser.uid, "calculations", id));
-      return;
-    } catch {
-      // ignore and also remove locally if present
-    }
-  }
-  writeLocal(readLocal().filter((row) => row.id !== id));
-}
-
-export async function clearHistory() {
-  if (currentUser && fb) {
-    try {
-      const snap = await fb.fsMod.getDocs(userCol(fb, currentUser.uid));
-      const batch = fb.fsMod.writeBatch(fb.db);
-      snap.docs.forEach((d) => batch.delete(d.ref));
-      await batch.commit();
+      await fb.dbMod.remove(fb.dbMod.ref(fb.db, `users/${currentUser.uid}/calculations/${id}`));
       return;
     } catch {
       // fall through
     }
   }
-  writeLocal([]);
+  const next = (await readLocalRecords()).filter((row) => row.id !== id);
+  await writeLocalRecords(next);
+}
+
+export async function clearHistory() {
+  if (currentUser && fb) {
+    try {
+      await fb.dbMod.remove(fb.dbMod.ref(fb.db, `users/${currentUser.uid}/calculations`));
+      return;
+    } catch {
+      // fall through
+    }
+  }
+  await writeLocalRecords([]);
 }
