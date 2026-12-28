@@ -389,7 +389,7 @@ def main() -> int:
             "api_url": api_url,
             "http": http,
             "http_cache": {},
-            "api_headers": dict(health_resp.headers),
+            "api_headers": health_resp.headers,
             "config_js": config_js,
             "app_js": app_js,
             "security_js": security_js,
