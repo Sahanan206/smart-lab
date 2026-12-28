@@ -165,19 +165,28 @@ def main() -> int:
         except Exception as exc:
             fatal_error = f"{type(exc).__name__}: {exc}"
             tb = traceback.format_exc()
-            print(f"FATAL Appium runner error: {fatal_error}\n{tb}", file=sys.stderr)
-            (logs_dir / "runner-error.txt").write_text(f"{fatal_error}\n\n{tb}", encoding="utf-8")
+            ctx_info = ""
+            xml_snippet = ""
             shot = ""
             if driver is not None:
+                try:
+                    ctx_info = f"contexts={driver.contexts}"
+                except Exception as c_exc:
+                    ctx_info = f"contexts_err={c_exc}"
                 try:
                     driver.save_screenshot(str(screenshots_dir / "fatal-startup-failure.png"))
                     shot = "../Screenshots/fatal-startup-failure.png"
                 except Exception:
                     pass
                 try:
-                    (logs_dir / "page-source-on-error.xml").write_text(driver.page_source or "", encoding="utf-8")
+                    src = driver.page_source or ""
+                    (logs_dir / "page-source-on-error.xml").write_text(src, encoding="utf-8")
+                    xml_snippet = " ".join(src.split())[:350]
                 except Exception:
                     pass
+            diag = f"{fatal_error} | {ctx_info} | xml={xml_snippet}"
+            print(f"FATAL Appium runner error: {diag}\n{tb}", file=sys.stderr)
+            (logs_dir / "runner-error.txt").write_text(f"{diag}\n\n{tb}", encoding="utf-8")
             if not results:
                 for case in catalog:
                     results.append({
