@@ -236,15 +236,15 @@ def probe_live_api(api_url: str) -> list[dict]:
         r = urllib.request.Request(f"{api_url}{path}", data=data, headers=hdrs, method=method)
         try:
             with urllib.request.urlopen(r, timeout=15) as resp:
-                probe = {"probe": name, "path": path, "status": resp.status, "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": resp.headers.get("Access-Control-Allow-Origin", ""), "rl_limit": resp.headers.get("X-RateLimit-Limit", ""), "rl_rem": resp.headers.get("X-RateLimit-Remaining", ""), "xfo": resp.headers.get("X-Frame-Options", ""), "xcto": resp.headers.get("X-Content-Type-Options", "")}
+                probe = {"probe": name, "path": path, "status": resp.status, "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": resp.headers.get("Access-Control-Allow-Origin", ""), "rl_limit": resp.headers.get("X-RateLimit-Limit", ""), "rl_rem": resp.headers.get("X-RateLimit-Remaining", ""), "xfo": resp.headers.get("X-Frame-Options", ""), "xcto": resp.headers.get("X-Content-Type-Options", ""), "server": resp.headers.get("Server", "")}
                 probes.append(probe)
                 return probe
         except urllib.error.HTTPError as exc:
-            probe = {"probe": name, "path": path, "status": exc.code, "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": exc.headers.get("Access-Control-Allow-Origin", ""), "rl_limit": exc.headers.get("X-RateLimit-Limit", ""), "rl_rem": exc.headers.get("X-RateLimit-Remaining", ""), "xfo": exc.headers.get("X-Frame-Options", ""), "xcto": exc.headers.get("X-Content-Type-Options", "")}
+            probe = {"probe": name, "path": path, "status": exc.code, "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": exc.headers.get("Access-Control-Allow-Origin", ""), "rl_limit": exc.headers.get("X-RateLimit-Limit", ""), "rl_rem": exc.headers.get("X-RateLimit-Remaining", ""), "xfo": exc.headers.get("X-Frame-Options", ""), "xcto": exc.headers.get("X-Content-Type-Options", ""), "server": exc.headers.get("Server", "")}
             probes.append(probe)
             return probe
         except Exception as exc:
-            probe = {"probe": name, "path": path, "status": f"ERR: {exc}", "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": "", "rl_limit": "", "rl_rem": "", "xfo": "", "xcto": ""}
+            probe = {"probe": name, "path": path, "status": f"ERR: {exc}", "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": "", "rl_limit": "", "rl_rem": "", "xfo": "", "xcto": "", "server": ""}
             probes.append(probe)
             return probe
 
@@ -276,13 +276,29 @@ def probe_live_api(api_url: str) -> list[dict]:
         remaining = int(baseline["rl_rem"])
         xff_remaining = int(xff_spoof["rl_rem"])
         cf_remaining = int(cf_spoof["rl_rem"])
-        spoof_status = (
-            "PASS"
-            if xff_remaining == remaining - 1 and cf_remaining == remaining - 2
-            else "FAIL"
+        cf_edge_block = (
+            cf_spoof["status"] == 403
+            and cf_spoof["server"].lower() == "cloudflare"
+            and cf_spoof["xfo"].lower() != "deny"
         )
+        cf_bucket_ok = cf_edge_block or cf_remaining == remaining - 2
+        spoof_status = "PASS" if xff_remaining == remaining - 1 and cf_bucket_ok else "FAIL"
     except (KeyError, TypeError, ValueError):
-        spoof_status = "FAIL"
+        cf_edge_block = (
+            cf_spoof.get("status") == 403
+            and cf_spoof.get("server", "").lower() == "cloudflare"
+            and cf_spoof.get("xfo", "").lower() != "deny"
+        )
+        try:
+            baseline_remaining = int(baseline["rl_rem"])
+            xff_remaining = int(xff_spoof["rl_rem"])
+            spoof_status = (
+                "PASS"
+                if xff_remaining == baseline_remaining - 1 and cf_edge_block
+                else "FAIL"
+            )
+        except (KeyError, TypeError, ValueError):
+            spoof_status = "FAIL"
     probes.append(
         {
             "probe": "Forwarded-IP spoof resistance",
@@ -294,6 +310,7 @@ def probe_live_api(api_url: str) -> list[dict]:
             "rl_rem": "",
             "xfo": "",
             "xcto": "",
+            "server": "",
         }
     )
     return probes

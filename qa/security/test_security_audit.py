@@ -8,10 +8,10 @@ from qa.security.run_security_audit import (
 
 
 class _Response:
-    status = 200
-
-    def __init__(self, remaining: int) -> None:
+    def __init__(self, remaining: int, status: int = 200, headers: dict | None = None) -> None:
+        self.status = status
         self.headers = {"X-RateLimit-Remaining": str(remaining)}
+        self.headers.update(headers or {})
 
     def __enter__(self) -> _Response:
         return self
@@ -73,6 +73,28 @@ def test_live_probe_fails_when_forged_forwarded_ip_gets_new_bucket(monkeypatch) 
 
     assert spoof_probe["status"] == "FAIL"
     assert spoof_case["status"] == "FAIL"
+
+
+def test_live_probe_accepts_cloudflare_edge_block_of_managed_ip_header(monkeypatch) -> None:
+    requests = []
+
+    def fake_urlopen(request, timeout):
+        requests.append(request)
+        if len(requests) == 10:
+            return _Response(
+                0,
+                status=403,
+                headers={"Server": "cloudflare", "X-Frame-Options": "SAMEORIGIN"},
+            )
+        return _Response(120 - len(requests))
+
+    monkeypatch.setattr("qa.security.run_security_audit.urllib.request.urlopen", fake_urlopen)
+
+    probes = probe_live_api("https://api.example.test")
+
+    assert next(
+        probe for probe in probes if probe["probe"] == "Forwarded-IP spoof resistance"
+    )["status"] == "PASS"
 
 
 def test_dast_cases_are_skipped_without_live_probes() -> None:
