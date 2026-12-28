@@ -1,8 +1,13 @@
-name: Deploy SmartLab Frontend to GitHub Pages
+name: Verify SmartLab Frontend
 
 on:
   push:
-    branches: [ main, production ]
+    branches: [ main ]
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/deploy-pages.yml'
+  pull_request:
+    branches: [ main ]
     paths:
       - 'frontend/**'
       - '.github/workflows/deploy-pages.yml'
@@ -10,12 +15,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: true
 
 jobs:
   verify:
@@ -32,7 +31,7 @@ jobs:
 
       - name: Verify required frontend files exist
         run: |
-          for file in frontend/index.html frontend/config.js frontend/css/styles.css frontend/js/app.js frontend/js/api.js frontend/js/calculations.js; do
+          for file in frontend/index.html frontend/config.js frontend/css/styles.css frontend/js/app.js frontend/js/api.js frontend/js/calculations.js frontend/.nojekyll; do
             test -f "$file" || (echo "Missing required file: $file" && exit 1)
           done
 
@@ -58,26 +57,3 @@ jobs:
             if (g.points.length !== 25) throw new Error('Growth points mismatch');
             console.log('All frontend verification checks passed.');
           "
-
-  deploy:
-    name: Deploy SmartLab Website
-    needs: verify
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup GitHub Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload frontend artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: frontend
-
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4

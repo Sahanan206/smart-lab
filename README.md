@@ -62,11 +62,19 @@ smart-lab/
 
 ## Host on GitHub Pages
 
-1. Push this repository to GitHub (`origin`: `https://github.com/Sahanan206/smart-lab.git`, branch `main`).
-2. On GitHub, open **Settings → Pages**.
-3. Under **Build and deployment → Source**, select **GitHub Actions**.
-4. The workflow [`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml) deploys `frontend/` automatically to:
-   **`https://sahanan206.github.io/smart-lab/`**
+- **`main` branch** holds the organized source (`frontend/` + `backend/`). Render deploys the FastAPI backend from `main`.
+- **`production` branch** holds the contents of `frontend/` directly at the repository root (with `.nojekyll`) for GitHub Pages branch deployment (`Deploy from a branch` → `production` / `/(root)`).
+
+To publish future frontend changes from `main` to `production`:
+
+```powershell
+git checkout main
+git subtree split --prefix=frontend -b temp-production
+git push origin temp-production:production --force
+git branch -D temp-production
+```
+
+Live URL: **`https://sahanan206.github.io/smart-lab/`**
 
 ## Run Locally (Frontend + Backend)
 
