@@ -250,20 +250,31 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Stage 9 & 10 - Start Appium & verify health
         run: |
-          npm install -g appium@2
+          npm install -g appium
+          appium --version
           appium driver install uiautomator2
+          appium driver list --installed
           nohup appium --address 127.0.0.1 --port 4723 \
-            --allow-insecure chromedriver_autodownload \
+            --allow-insecure=*:chromedriver_autodownload \
             --log "Test Results/Android/Logs/appium-server.log" \
-            --log-level info \
-            --allow-cors >/dev/null 2>&1 &
+            --log-level info >/dev/null 2>&1 &
+          APPIUM_PID=$!
+          sleep 3
+          if ! kill -0 "$APPIUM_PID" 2>/dev/null; then
+            echo "ERROR: Appium exited immediately!"
+            cat "Test Results/Android/Logs/appium-server.log" || true
+            MSG=$(tail -n 15 "Test Results/Android/Logs/appium-server.log" | tr '\r\n' ' ' | cut -c1-450)
+            echo "::error::Appium exited: ${MSG}"
+            exit 1
+          fi
           for i in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:4723/status | grep -q '"ready":true'; then
-              echo "Appium server is ready."
+            RESP=$(curl -s http://127.0.0.1:4723/status || true)
+            if echo "$RESP" | grep -Eq '"ready"[[:space:]]*:[[:space:]]*true'; then
+              echo "Appium server is ready: $RESP"
               exit 0
             fi
             sleep 2
