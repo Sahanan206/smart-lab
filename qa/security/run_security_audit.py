@@ -218,6 +218,14 @@ def run_sast_checks() -> list[dict]:
     return findings
 
 
+def _is_cloudflare_edge_block(probe: dict) -> bool:
+    if probe.get("status") != 403:
+        return False
+    server = str(probe.get("server", "")).lower()
+    x_frame_options = str(probe.get("xfo", "")).lower()
+    return "cloudflare" in server and x_frame_options not in {"", "deny"}
+
+
 def probe_live_api(api_url: str) -> list[dict]:
     """Non-destructive DAST probes (<= 10 requests total, well under 60/min limit)."""
     probes = []
@@ -236,15 +244,15 @@ def probe_live_api(api_url: str) -> list[dict]:
         r = urllib.request.Request(f"{api_url}{path}", data=data, headers=hdrs, method=method)
         try:
             with urllib.request.urlopen(r, timeout=15) as resp:
-                probe = {"probe": name, "path": path, "status": resp.status, "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": resp.headers.get("Access-Control-Allow-Origin", ""), "rl_limit": resp.headers.get("X-RateLimit-Limit", ""), "rl_rem": resp.headers.get("X-RateLimit-Remaining", ""), "xfo": resp.headers.get("X-Frame-Options", ""), "xcto": resp.headers.get("X-Content-Type-Options", ""), "server": resp.headers.get("Server", "")}
+                probe = {"probe": name, "path": path, "status": resp.status, "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": resp.headers.get("Access-Control-Allow-Origin", ""), "rl_limit": resp.headers.get("X-RateLimit-Limit", ""), "rl_rem": resp.headers.get("X-RateLimit-Remaining", ""), "xfo": resp.headers.get("X-Frame-Options", ""), "xcto": resp.headers.get("X-Content-Type-Options", ""), "server": resp.headers.get("Server", ""), "cf_ray": resp.headers.get("CF-Ray", "")}
                 probes.append(probe)
                 return probe
         except urllib.error.HTTPError as exc:
-            probe = {"probe": name, "path": path, "status": exc.code, "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": exc.headers.get("Access-Control-Allow-Origin", ""), "rl_limit": exc.headers.get("X-RateLimit-Limit", ""), "rl_rem": exc.headers.get("X-RateLimit-Remaining", ""), "xfo": exc.headers.get("X-Frame-Options", ""), "xcto": exc.headers.get("X-Content-Type-Options", ""), "server": exc.headers.get("Server", "")}
+            probe = {"probe": name, "path": path, "status": exc.code, "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": exc.headers.get("Access-Control-Allow-Origin", ""), "rl_limit": exc.headers.get("X-RateLimit-Limit", ""), "rl_rem": exc.headers.get("X-RateLimit-Remaining", ""), "xfo": exc.headers.get("X-Frame-Options", ""), "xcto": exc.headers.get("X-Content-Type-Options", ""), "server": exc.headers.get("Server", ""), "cf_ray": exc.headers.get("CF-Ray", "")}
             probes.append(probe)
             return probe
         except Exception as exc:
-            probe = {"probe": name, "path": path, "status": f"ERR: {exc}", "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": "", "rl_limit": "", "rl_rem": "", "xfo": "", "xcto": "", "server": ""}
+            probe = {"probe": name, "path": path, "status": f"ERR: {exc}", "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": "", "rl_limit": "", "rl_rem": "", "xfo": "", "xcto": "", "server": "", "cf_ray": ""}
             probes.append(probe)
             return probe
 
@@ -276,19 +284,11 @@ def probe_live_api(api_url: str) -> list[dict]:
         remaining = int(baseline["rl_rem"])
         xff_remaining = int(xff_spoof["rl_rem"])
         cf_remaining = int(cf_spoof["rl_rem"])
-        cf_edge_block = (
-            cf_spoof["status"] == 403
-            and cf_spoof["server"].lower() == "cloudflare"
-            and cf_spoof["xfo"].lower() != "deny"
-        )
+        cf_edge_block = _is_cloudflare_edge_block(cf_spoof)
         cf_bucket_ok = cf_edge_block or cf_remaining == remaining - 2
         spoof_status = "PASS" if xff_remaining == remaining - 1 and cf_bucket_ok else "FAIL"
     except (KeyError, TypeError, ValueError):
-        cf_edge_block = (
-            cf_spoof.get("status") == 403
-            and cf_spoof.get("server", "").lower() == "cloudflare"
-            and cf_spoof.get("xfo", "").lower() != "deny"
-        )
+        cf_edge_block = _is_cloudflare_edge_block(cf_spoof)
         try:
             baseline_remaining = int(baseline["rl_rem"])
             xff_remaining = int(xff_spoof["rl_rem"])
