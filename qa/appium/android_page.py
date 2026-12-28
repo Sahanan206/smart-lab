@@ -21,6 +21,15 @@ class SmartLabAndroidPage:
 
     def wait_until_loaded(self) -> bool:
         try:
+            self.wait.until(EC.presence_of_element_located(self.ROOT_CONTAINER))
+        except Exception:
+            return False
+
+        # If main-frame DNS/TLS hit an initial hiccup, click Retry once and wait again.
+        if self.has_error_view() and not self.is_loaded():
+            self.retry_if_offline()
+
+        try:
             self.wait.until(EC.presence_of_element_located(self.WEBVIEW))
             return True
         except Exception:
@@ -28,6 +37,16 @@ class SmartLabAndroidPage:
 
     def is_loaded(self) -> bool:
         return len(self.driver.find_elements(*self.WEBVIEW)) > 0
+
+    def has_error_view(self) -> bool:
+        return len(self.driver.find_elements(*self.ERROR_VIEW)) > 0
+
+    def retry_if_offline(self) -> bool:
+        btns = self.driver.find_elements(*self.RETRY_BUTTON)
+        if btns:
+            btns[0].click()
+            return True
+        return False
 
     def has_root_and_swipe(self) -> bool:
         return (

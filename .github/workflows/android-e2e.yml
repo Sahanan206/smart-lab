@@ -117,6 +117,7 @@ jobs:
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager "platform-tools" \
                      "emulator" \
+                     "build-tools;35.0.0" \
                      "platforms;android-${{ env.ANDROID_API }}" \
                      "system-images;android-${{ env.ANDROID_API }};${{ env.ANDROID_TARGET }};${{ env.ANDROID_ARCH }}"
           echo "$SDK_ROOT/emulator" >> "$GITHUB_PATH"
@@ -189,6 +190,7 @@ jobs:
             $ACCEL_FLAG \
             -gpu swiftshader_indirect \
             -feature -Vulkan \
+            -dns-server 8.8.8.8,8.8.4.4,1.1.1.1 \
             -camera-back none \
             -camera-front none \
             > "Test Results/Android/Logs/emulator.log" 2>&1 &
@@ -236,9 +238,12 @@ jobs:
             echo "::error::Emulator timeout: ${MSG}"
             exit 1
           fi
+          ACTIVE_DEV=$(adb devices | awk 'NR>1 && $2=="device"{print $1; exit}')
+          echo "ANDROID_DEVICE_NAME=${ACTIVE_DEV:-emulator-5554}" >> "$GITHUB_ENV"
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
+          adb shell settings put secure show_ime_with_hard_keyboard 0 || true
           adb shell input keyevent 82 || true
 
       - name: Stage 8 - Install APK
@@ -297,9 +302,22 @@ jobs:
           RUN_LIVE_APPIUM: "true"
           APPIUM_SERVER_URL: "http://127.0.0.1:4723"
           ANDROID_APK_PATH: "${{ github.workspace }}/apk/app-debug.apk"
-          ANDROID_DEVICE_NAME: "emulator-5554"
           ANDROID_VERSION: "13"
-        run: python qa/appium/run_appium_runner.py
+        run: |
+          set +e
+          python qa/appium/run_appium_runner.py
+          RC=$?
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            if [ -f "Test Results/Android/Logs/runner-error.txt" ]; then
+              ERR=$(tr '\r\n' ' ' < "Test Results/Android/Logs/runner-error.txt" | cut -c1-500)
+              echo "::error::Appium runner failed: ${ERR}"
+            else
+              APPLOG=$(tail -n 20 "Test Results/Android/Logs/appium-server.log" 2>/dev/null | tr '\r\n' ' ' | cut -c1-500 || true)
+              echo "::error::Appium runner exited with $RC. Appium log tail: ${APPLOG}"
+            fi
+            exit "$RC"
+          fi
 
       - name: Capture logcat diagnostics
         if: always()

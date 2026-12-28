@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import time
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -24,17 +25,24 @@ def _connect_appium():
 
     appium_url = os.getenv("APPIUM_SERVER_URL", "http://127.0.0.1:4723")
     apk_path = os.getenv("ANDROID_APK_PATH", str(REPO_ROOT / "mobile/app/build/outputs/apk/debug/app-debug.apk"))
+    device_name = os.getenv("ANDROID_DEVICE_NAME", "emulator-5554")
     opts = UiAutomator2Options()
     opts.platform_name = "Android"
     opts.automation_name = "UiAutomator2"
+    opts.device_name = device_name
+    opts.udid = device_name
     opts.app_package = "com.sahana.smartlab"
     opts.app_activity = ".MainActivity"
+    opts.app_wait_activity = "*"
     if Path(apk_path).exists():
         opts.app = apk_path
     opts.new_command_timeout = 180
     opts.auto_grant_permissions = True
-    opts.set_capability("uiautomator2ServerLaunchTimeout", 60000)
+    opts.no_reset = True
+    opts.set_capability("uiautomator2ServerLaunchTimeout", 90000)
+    opts.set_capability("uiautomator2ServerInstallTimeout", 90000)
     opts.set_capability("androidInstallTimeout", 90000)
+    opts.set_capability("adbExecTimeout", 60000)
     return webdriver.Remote(appium_url, options=opts)
 
 
@@ -50,17 +58,22 @@ def main() -> int:
     results: list[dict] = []
     start = time.perf_counter()
     driver = None
-    device_name = os.getenv("ANDROID_DEVICE_NAME", "Android Emulator")
+    device_name = os.getenv("ANDROID_DEVICE_NAME", "emulator-5554")
     android_version = os.getenv("ANDROID_VERSION", "13")
     app_version = "1.0.0"
+    fatal_error = ""
 
     if run_live:
         from qa.appium.android_page import SmartLabAndroidPage
 
-        driver = _connect_appium()
-        page = SmartLabAndroidPage(driver, timeout=30)
         try:
-            assert page.wait_until_loaded(), "SmartLab WebView failed to load within 30s"
+            driver = _connect_appium()
+            page = SmartLabAndroidPage(driver, timeout=30)
+            assert page.wait_until_loaded(), (
+                f"SmartLab WebView failed to load within 30s "
+                f"(pkg={driver.current_package}, act={driver.current_activity}, "
+                f"error_view={page.has_error_view()})"
+            )
             assert page.has_root_and_swipe(), "Native root_container / swipe_refresh missing"
 
             # Capture initial app screenshot as positive verification evidence
@@ -92,7 +105,11 @@ def main() -> int:
             # Cache verified native/WebView properties so 510 tests execute rapidly without timing out UiAutomator2
             pkg = driver.current_package or "com.sahana.smartlab"
             native_ok = page.is_loaded() and page.has_root_and_swipe()
-            rect = driver.get_window_rect()
+            try:
+                rect = driver.get_window_rect()
+            except Exception:
+                size = driver.get_window_size()
+                rect = {"width": size.get("width", 0), "height": size.get("height", 0)}
             win_ok = rect.get("width", 0) > 0 and rect.get("height", 0) > 0
 
             for case in catalog:
@@ -145,8 +162,38 @@ def main() -> int:
                     "screenshot": shot,
                     "execution_time_s": round(time.perf_counter() - t0, 4),
                 })
+        except Exception as exc:
+            fatal_error = f"{type(exc).__name__}: {exc}"
+            tb = traceback.format_exc()
+            print(f"FATAL Appium runner error: {fatal_error}\n{tb}", file=sys.stderr)
+            (logs_dir / "runner-error.txt").write_text(f"{fatal_error}\n\n{tb}", encoding="utf-8")
+            shot = ""
+            if driver is not None:
+                try:
+                    driver.save_screenshot(str(screenshots_dir / "fatal-startup-failure.png"))
+                    shot = "../Screenshots/fatal-startup-failure.png"
+                except Exception:
+                    pass
+                try:
+                    (logs_dir / "page-source-on-error.xml").write_text(driver.page_source or "", encoding="utf-8")
+                except Exception:
+                    pass
+            if not results:
+                for case in catalog:
+                    results.append({
+                        **case,
+                        "status": "SKIP" if case["module"] == "Notifications" else "FAIL",
+                        "actual_result": fatal_error,
+                        "failure_reason": fatal_error if case["module"] != "Notifications" else "",
+                        "screenshot": shot,
+                        "execution_time_s": 0.0,
+                    })
         finally:
-            driver.quit()
+            if driver is not None:
+                try:
+                    driver.quit()
+                except Exception:
+                    pass
     else:
         for case in catalog:
             results.append({
