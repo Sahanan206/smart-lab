@@ -20,4 +20,4 @@ Open `mobile/` in **Android Studio** or run from `mobile/`:
 
 Output APK: `mobile/app/build/outputs/apk/debug/app-debug.apk`
 
-> **Sign-in tip on Android:** Sign in using **Email & Password** inside the Android app (Google blocks OAuth pop-ups inside embedded WebViews). Any account created with Email & Password syncs its encrypted history live between web and Android.
+> **Sign-in tip on Android:** Sign in using **Email & Password** inside the Android app (Google blocks OAuth pop-ups inside embedded WebViews). On first sign-in, create or unlock your vault passphrase and save the recovery key. The passphrase and recovery key are not stored by SmartLab; encrypted history syncs between web and Android.

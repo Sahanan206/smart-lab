@@ -19,12 +19,22 @@ function bytesToBase64(bytes) {
 }
 
 function base64ToBytes(b64) {
-  const binary = atob(b64);
+  const standardBase64 = String(b64).replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(standardBase64.padEnd(Math.ceil(standardBase64.length / 4) * 4, "="));
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
+}
+
+export function generateSecret(byteLength = 32) {
+  const bytes = crypto.getRandomValues(new Uint8Array(byteLength));
+  return bytesToBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+export function clearCryptoKeyCache() {
+  keyCache.clear();
 }
 
 async function deriveKey(secret, saltText) {

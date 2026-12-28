@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import ipaddress
+import logging
 import os
+import secrets
 import time
 from collections import OrderedDict, deque
 from threading import Lock
@@ -13,6 +17,8 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from backend.calculations import (
     calculate_buffer,
@@ -24,16 +30,20 @@ from backend.calculations import (
 
 load_dotenv()
 
+logger = logging.getLogger(__name__)
 enable_docs = os.getenv("SMARTLAB_ENABLE_DOCS", "false").strip().lower() in {"1", "true", "yes"}
 rate_limit_api = max(10, int(os.getenv("SMARTLAB_RATE_LIMIT_PER_MIN", "60")))
 rate_limit_health = max(30, int(os.getenv("SMARTLAB_HEALTH_LIMIT_PER_MIN", "120")))
 max_body_bytes = max(4096, int(os.getenv("SMARTLAB_MAX_BODY_BYTES", "32768")))
 window_seconds = 60.0
 max_tracked_clients = 5000
+redis_url = os.getenv("REDIS_URL", "").strip()
+if os.getenv("RENDER", "").lower() == "true" and not redis_url:
+    raise RuntimeError("REDIS_URL is required on Render for shared rate limiting.")
 
 
-class SlidingWindowRateLimiter:
-    """Thread-safe, memory-bounded per-client sliding-window rate limiter."""
+class ProcessRateLimitStore:
+    """Local-development sliding-window limiter."""
 
     def __init__(self, window: float = 60.0, max_clients: int = 5000) -> None:
         self._window = window
@@ -41,7 +51,7 @@ class SlidingWindowRateLimiter:
         self._buckets: OrderedDict[str, deque[float]] = OrderedDict()
         self._lock = Lock()
 
-    def check(self, key: str, limit: int) -> tuple[bool, int, int]:
+    async def check(self, key: str, limit: int) -> tuple[bool, int, int]:
         """Return (allowed, remaining, retry_after_seconds)."""
         now = time.monotonic()
         cutoff = now - self._window
@@ -67,18 +77,74 @@ class SlidingWindowRateLimiter:
             return True, remaining, 0
 
 
-rate_limiter = SlidingWindowRateLimiter(window=window_seconds, max_clients=max_tracked_clients)
+_REDIS_LIMIT_SCRIPT = """
+local key = KEYS[1]
+local limit = tonumber(ARGV[1])
+local member = ARGV[2]
+local window_ms = tonumber(ARGV[3])
+local clock = redis.call('TIME')
+local now_ms = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+
+redis.call('ZREMRANGEBYSCORE', key, '-inf', now_ms - window_ms)
+local count = redis.call('ZCARD', key)
+if count >= limit then
+  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+  local retry_ms = tonumber(oldest[2]) + window_ms - now_ms
+  return {0, 0, math.max(1000, retry_ms)}
+end
+
+redis.call('ZADD', key, now_ms, member)
+redis.call('PEXPIRE', key, window_ms)
+return {1, limit - count - 1, 0}
+"""
+
+
+class RedisRateLimitStore:
+    """Atomic shared sliding-window limiter backed by Redis-compatible storage."""
+
+    def __init__(self, url: str) -> None:
+        self._redis = Redis.from_url(
+            url,
+            decode_responses=True,
+            socket_connect_timeout=3,
+            socket_timeout=3,
+            health_check_interval=30,
+        )
+
+    async def check(self, key: str, limit: int) -> tuple[bool, int, int]:
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        redis_key = f"smartlab:rate-limit:{digest}"
+        result = await self._redis.eval(
+            _REDIS_LIMIT_SCRIPT,
+            1,
+            redis_key,
+            limit,
+            secrets.token_urlsafe(16),
+            int(window_seconds * 1000),
+        )
+        retry_after = max(1, (int(result[2]) + 999) // 1000) if int(result[2]) else 0
+        return bool(int(result[0])), int(result[1]), retry_after
+
+
+rate_limiter = (
+    RedisRateLimitStore(redis_url)
+    if redis_url
+    else ProcessRateLimitStore(window=window_seconds, max_clients=max_tracked_clients)
+)
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        # Take the leftmost non-empty client address behind proxy (Render)
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first[:64]
+    if os.getenv("RENDER", "").lower() == "true" and request.headers.get("cf-ray"):
+        cf_client_ip = request.headers.get("cf-connecting-ip", "").strip()
+        try:
+            return str(ipaddress.ip_address(cf_client_ip))
+        except ValueError:
+            pass
     if request.client and request.client.host:
-        return request.client.host[:64]
+        try:
+            return str(ipaddress.ip_address(request.client.host))
+        except ValueError:
+            return request.client.host[:64]
     return "unknown"
 
 
@@ -126,7 +192,22 @@ async def security_and_rate_limit(request: Request, call_next) -> Response:
     is_api = path.startswith("/api/")
     limit = rate_limit_api if is_api else rate_limit_health
     scope = "api" if is_api else "general"
-    allowed, remaining, retry_after = rate_limiter.check(f"{scope}:{_client_ip(request)}", limit)
+    try:
+        allowed, remaining, retry_after = await rate_limiter.check(
+            f"{scope}:{_client_ip(request)}", limit
+        )
+    except RedisError:
+        logger.exception("Shared rate-limit store is unavailable")
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Rate limiting is temporarily unavailable."},
+            headers={
+                "Retry-After": "5",
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+                "Referrer-Policy": "strict-origin-when-cross-origin",
+            },
+        )
 
     if not allowed:
         return JSONResponse(

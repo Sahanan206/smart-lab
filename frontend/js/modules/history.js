@@ -39,7 +39,7 @@ export function renderHistory(container, ctx) {
       <div>
         <div class="eyebrow">ACTIVITY &amp; RECORDS</div>
         <h1 class="page-title">Calculation History</h1>
-        <p class="page-subtitle">All calculations are encrypted and saved privately to your account automatically.</p>
+        <p class="page-subtitle">Calculations are encrypted with your vault key and saved privately to your account automatically.</p>
       </div>
       <div class="action-row" style="margin-top:0;">
         <button type="button" class="btn btn-secondary btn-sm" id="h-export-csv"${history.length ? "" : " disabled"}>Export CSV</button>

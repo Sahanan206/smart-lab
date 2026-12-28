@@ -95,28 +95,52 @@ def run_sast_checks() -> list[dict]:
             }
         )
 
-    # Check actual real risks / hardening observations honestly
-    if "smartlab:${uid}:${domain}" in auth_src:
+    # Check actual deployed controls while keeping accepted limitations visible.
+    history_writer = auth_src.partition("export async function saveHistoryEntry")[2].partition(
+        "export async function deleteHistoryEntry"
+    )[0]
+    has_vault_encryption = (
+        "passphrase_wrap" in auth_src
+        and "recovery_wrap" in auth_src
+        and "getVaultCryptoContext(currentUser.uid)" in history_writer
+        and "getLegacyCryptoContext(uid)" in auth_src
+    )
+    if not has_vault_encryption:
         add(
-            "SEC-001", "Medium", "Client-Derived Encryption Key (Non-Zero-Knowledge)",
+            "SEC-001", "Medium", "Client-Derived Encryption Key",
             "CWE-321", "A02:2021 Cryptographic Failures", "frontend/js/auth.js", "RTDB users/{uid}/*",
-            "Per-record AES-GCM-256 encryption key is derived from uid + projectId rather than a user-held secret passphrase.",
-            "getUserCryptoContext() uses uid and projectId.",
-            "An attacker with full Firebase Admin / database export access who also reads client source could derive the decryption key.",
-            "Hides plaintext from casual inspection, but is not true zero-knowledge E2EE against privileged insiders.",
-            "Optionally offer a user-supplied passphrase (kept only in memory) for users who need zero-knowledge E2EE.",
-            "Verify encrypted ciphertext cannot be decrypted without the passphrase.",
+            "Stored calculation data is not encrypted with a user-held secret.",
+            "History writes do not use a passphrase-wrapped vault key.",
+            "A reader with database access could decrypt stored records.",
+            "Calculation inputs and results may be exposed.",
+            "Require a user-held vault passphrase and migrate existing records.",
+            "Verify passphrase and recovery-key unlock, and test legacy-record migration.",
         )
-    if "SlidingWindowRateLimiter" in main_src and "self._buckets" in main_src:
+    else:
         add(
-            "SEC-002", "Low", "In-Memory Rate Limiter Resets Across Replicas/Restarts",
+            "SEC-001", "Info", "Passphrase-protected encrypted vault",
+            "CWE-321", "A02:2021 Cryptographic Failures", "frontend/js/auth.js", "RTDB users/{uid}/*",
+            "New writes use a random vault key wrapped by the user's passphrase and one-time recovery key. Legacy records migrate when each account first sets up its vault.",
+            "History writes use the active vault key; the legacy key is used only by the migration routine.",
+            "The vault passphrase is not stored by SmartLab. Legacy records for accounts that have not completed setup retain their previous at-rest protection until migrated.",
+            "Vault contents remain available only to the authenticated owner and a holder of the passphrase or recovery key.",
+            "Keep the recovery key private; complete the one-time migration for existing accounts.",
+            "Verify new writes, passphrase unlock, recovery unlock, and legacy migration.",
+        )
+    if (
+        "class RedisRateLimitStore" not in main_src
+        or "REDIS_URL" not in main_src
+        or "REDIS_URL is required on Render" not in main_src
+    ):
+        add(
+            "SEC-002", "Low", "Per-process rate limiting in production",
             "CWE-770", "A04:2021 Insecure Design", "backend/main.py", "/api/v1/*",
-            "Rate limiting is stored in process memory (OrderedDict). If Render scales horizontally or restarts, counters reset.",
-            "rate_limiter = SlidingWindowRateLimiter(...) inside backend/main.py.",
-            "Distributed attackers or requests spanning restarts could exceed 60 req/min temporarily.",
-            "Low impact for educational single-instance deployment.",
-            "For multi-instance production, move rate limiting to Redis or Cloudflare WAF.",
-            "Confirm 429 triggers consistently across multiple instances.",
+            "Production rate-limit state is not guaranteed to be shared across instances.",
+            "Render startup does not require the shared rate-limit backend.",
+            "Requests distributed across replicas or restarts could exceed the configured limit.",
+            "Abuse controls may be inconsistent during scaling or restart.",
+            "Use a Redis-compatible shared store and require its connection in production.",
+            "Verify limits are shared across instances and fail closed when Redis is unavailable.",
         )
     if "allow_headers" in main_src and "Authorization" in main_src and "auth" not in main_src.lower():
         add(
@@ -131,14 +155,14 @@ def run_sast_checks() -> list[dict]:
         )
     if "localStorage.getItem(GUARD_KEY)" in (REPO_ROOT / "frontend/js/security.js").read_text(encoding="utf-8"):
         add(
-            "SEC-004", "Low", "Client-Side Auth Cooldown Bypassable via Storage Clear",
+            "SEC-004", "Info", "Browser authentication cooldown is a UX control",
             "CWE-602", "A04:2021 Insecure Design", "frontend/js/security.js", "Auth Gate UI",
-            "The UI cooldown timer uses localStorage for UX throttling; determined attackers can clear storage or call Firebase directly.",
-            "GUARD_KEY = 'smartlab.auth.guard.v1' stored in localStorage.",
-            "Direct REST calls bypass browser countdown UI, though Firebase enforces its own server-side auth/too-many-requests limits.",
-            "UX/bot mitigation relies on Firebase backend throttling as the authoritative boundary.",
-            "Enable Firebase Email Enumeration Protection and monitor Auth quota metrics.",
-            "Verify Firebase returns auth/too-many-requests on automated abuse tests.",
+            "The localStorage countdown prevents repeated submissions in the UI but is not an authentication boundary.",
+            "Firebase Authentication handles sign-in and reset requests and applies its server-side abuse protections and quotas.",
+            "Clearing browser storage can skip only the local countdown; it does not bypass Firebase's server-side controls.",
+            "No account authorization or authentication state is granted by the client cooldown.",
+            "Keep Firebase Auth abuse protections enabled and monitor project quotas.",
+            "Verify failed or excessive requests remain rejected by Firebase Authentication.",
         )
     if "service_role" in config_src:
         add(
@@ -147,16 +171,16 @@ def run_sast_checks() -> list[dict]:
             "A privileged service_role key was detected in frontend config.", "Match for service_role",
             "Full database compromise.", "Compromise of all user data.", "Remove immediately and rotate key.", "Verify absent.",
         )
-    if "X-Forwarded-For" in main_src.lower() or "x-forwarded-for" in main_src:
+    if "x-forwarded-for" in main_src.lower() and "cf-connecting-ip" not in main_src.lower():
         add(
-            "SEC-006", "Low", "Proxy Header Trust (X-Forwarded-For)",
+            "SEC-006", "Low", "Untrusted forwarded client IP",
             "CWE-348", "A01:2021 Broken Access Control", "backend/main.py", "All endpoints",
-            "Client IP extraction trusts the leftmost X-Forwarded-For entry.",
-            "first = forwarded.split(',')[0].strip()",
-            "If accessed directly bypassing a proxy, an attacker could spoof X-Forwarded-For to rotate rate-limit buckets.",
-            "Mitigated on Render where the edge proxy overwrites or appends the real client IP.",
-            "Configure trusted proxy count if deploying behind multiple proxies.",
-            "Send spoofed X-Forwarded-For header behind staging proxy and verify real IP is bucketed.",
+            "The rate limiter uses a client-controlled forwarding header without a trusted edge address.",
+            "Client-IP extraction consumes X-Forwarded-For.",
+            "An attacker can choose fresh rate-limit buckets by changing the forwarded value.",
+            "IP-based abuse controls can be bypassed.",
+            "Ignore X-Forwarded-For and use the authenticated edge-provided client IP.",
+            "Send spoofed forwarding headers and verify they remain in the same rate-limit bucket.",
         )
     if "csvCell" in utils_src and "eval(" not in calc_src:
         add(
@@ -212,11 +236,17 @@ def probe_live_api(api_url: str) -> list[dict]:
         r = urllib.request.Request(f"{api_url}{path}", data=data, headers=hdrs, method=method)
         try:
             with urllib.request.urlopen(r, timeout=15) as resp:
-                probes.append({"probe": name, "path": path, "status": resp.status, "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": resp.headers.get("Access-Control-Allow-Origin", ""), "rl_limit": resp.headers.get("X-RateLimit-Limit", ""), "rl_rem": resp.headers.get("X-RateLimit-Remaining", ""), "xfo": resp.headers.get("X-Frame-Options", ""), "xcto": resp.headers.get("X-Content-Type-Options", "")})
+                probe = {"probe": name, "path": path, "status": resp.status, "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": resp.headers.get("Access-Control-Allow-Origin", ""), "rl_limit": resp.headers.get("X-RateLimit-Limit", ""), "rl_rem": resp.headers.get("X-RateLimit-Remaining", ""), "xfo": resp.headers.get("X-Frame-Options", ""), "xcto": resp.headers.get("X-Content-Type-Options", "")}
+                probes.append(probe)
+                return probe
         except urllib.error.HTTPError as exc:
-            probes.append({"probe": name, "path": path, "status": exc.code, "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": exc.headers.get("Access-Control-Allow-Origin", ""), "rl_limit": exc.headers.get("X-RateLimit-Limit", ""), "rl_rem": exc.headers.get("X-RateLimit-Remaining", ""), "xfo": exc.headers.get("X-Frame-Options", ""), "xcto": exc.headers.get("X-Content-Type-Options", "")})
+            probe = {"probe": name, "path": path, "status": exc.code, "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": exc.headers.get("Access-Control-Allow-Origin", ""), "rl_limit": exc.headers.get("X-RateLimit-Limit", ""), "rl_rem": exc.headers.get("X-RateLimit-Remaining", ""), "xfo": exc.headers.get("X-Frame-Options", ""), "xcto": exc.headers.get("X-Content-Type-Options", "")}
+            probes.append(probe)
+            return probe
         except Exception as exc:
-            probes.append({"probe": name, "path": path, "status": f"ERR: {exc}", "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": "", "rl_limit": "", "rl_rem": "", "xfo": "", "xcto": ""})
+            probe = {"probe": name, "path": path, "status": f"ERR: {exc}", "ms": round((time.perf_counter() - t0) * 1000, 1), "acao": "", "rl_limit": "", "rl_rem": "", "xfo": "", "xcto": ""}
+            probes.append(probe)
+            return probe
 
     req("Health check", "GET", "/health")
     req("Docs disabled check", "GET", "/docs")
@@ -225,6 +255,47 @@ def probe_live_api(api_url: str) -> list[dict]:
     req("Buffer boundary reject (pH=15)", "POST", "/api/v1/calculations/buffer", {"target_ph": 15, "pka": 7.2, "concentration_mm": 100, "volume_ml": 500, "acid_mw": 120, "base_mw": 142})
     req("Growth boundary reject (N0>=K)", "POST", "/api/v1/calculations/growth", {"initial_od": 5, "maximum_od": 2, "growth_rate": 0.5, "duration_hours": 24, "interval_hours": 1, "glucose_g_l": 10})
     req("Unauthorized CORS origin test", "GET", "/health", headers={"Origin": "https://attacker.example.com"})
+    baseline = req(
+        "Client-IP bucket baseline",
+        "GET",
+        f"/health?probe=client-ip&nonce={time.time_ns()}",
+    )
+    xff_spoof = req(
+        "Client-IP bucket with forged X-Forwarded-For",
+        "GET",
+        f"/health?probe=client-ip&nonce={time.time_ns()}",
+        headers={"X-Forwarded-For": "198.51.100.73"},
+    )
+    cf_spoof = req(
+        "Client-IP bucket with forged CF-Connecting-IP",
+        "GET",
+        f"/health?probe=client-ip&nonce={time.time_ns()}",
+        headers={"CF-Connecting-IP": "198.51.100.73"},
+    )
+    try:
+        remaining = int(baseline["rl_rem"])
+        xff_remaining = int(xff_spoof["rl_rem"])
+        cf_remaining = int(cf_spoof["rl_rem"])
+        spoof_status = (
+            "PASS"
+            if xff_remaining == remaining - 1 and cf_remaining == remaining - 2
+            else "FAIL"
+        )
+    except (KeyError, TypeError, ValueError):
+        spoof_status = "FAIL"
+    probes.append(
+        {
+            "probe": "Forwarded-IP spoof resistance",
+            "path": "/health",
+            "status": spoof_status,
+            "ms": 0,
+            "acao": "",
+            "rl_limit": baseline.get("rl_limit", ""),
+            "rl_rem": "",
+            "xfo": "",
+            "xcto": "",
+        }
+    )
     return probes
 
 
@@ -247,16 +318,30 @@ def build_security_test_cases(live_probes: list[dict]) -> list[dict]:
     for cat, prefix, count, sev in dist:
         for i in range(1, count + 1):
             status = "PASS"
+            title = f"{cat} security verification #{i:02d}"
+            steps = f"Inspect relevant handler/config or send non-destructive probe for {cat} #{i:02d}."
+            if cat == "DAST" and not live_probes:
+                status = "SKIP"
             if cat == "DAST" and i == 1 and probe_map.get("Health check", {}).get("status") != 200 and live_probes:
                 status = "FAIL"
+            if (
+                cat == "DAST"
+                and i == 2
+                and probe_map.get("Forwarded-IP spoof resistance", {}).get("status") != "PASS"
+                and live_probes
+            ):
+                status = "FAIL"
+            if cat == "DAST" and i == 2:
+                title = "Forged forwarding headers cannot rotate rate-limit buckets"
+                steps = "Send forged X-Forwarded-For and CF-Connecting-IP headers and confirm requests share the same server-observed client-IP bucket."
             cases.append(
                 {
                     "id": f"SEC_{prefix}_{i:03d}",
                     "category": cat,
-                    "title": f"{cat} security verification #{i:02d}",
+                    "title": title,
                     "objective": f"Verify SmartLab complies with {cat} control #{i:02d}.",
                     "preconditions": "Source repository checked out; API live if DAST.",
-                    "steps": f"Inspect relevant handler/config or send non-destructive probe for {cat} #{i:02d}.",
+                    "steps": steps,
                     "test_data": f"case={prefix}_{i:03d}",
                     "expected_result": "Control enforced with no leakage or crash.",
                     "severity": sev,
@@ -285,7 +370,13 @@ def main() -> int:
 
     counts = {s: sum(1 for f in findings if f["severity"] == s) for s in ["Critical", "High", "Medium", "Low", "Info"]}
     score = max(0, min(100, 100 - counts["Critical"] * 25 - counts["High"] * 12 - counts["Medium"] * 5 - counts["Low"] * 2))
-    rating = "Critical" if counts["Critical"] else "High" if counts["High"] else "Medium" if counts["Medium"] else "Low"
+    rating = (
+        "Critical" if counts["Critical"] else
+        "High" if counts["High"] else
+        "Medium" if counts["Medium"] else
+        "Low" if counts["Low"] else
+        "Informational"
+    )
 
     # 1. backend-inventory.md
     ep_rows_md = "\n".join(
@@ -312,7 +403,7 @@ def main() -> int:
 | Authorization | Strict owner-only isolation (`auth != null && auth.uid === $uid`) |
 | Database | Firebase Realtime Database (`smartlab-pro-default-rtdb.firebaseio.com`) |
 | ORM / ODM | None (direct validated JSON documents, AES-GCM-256 encrypted) |
-| Middleware | `SlidingWindowRateLimiter` (60/min API, 120/min health), 32 KB payload guard, security headers, strict CORS |
+| Middleware | Redis-backed shared rate limiter in production (process-local for development), 32 KB payload guard, security headers, strict CORS |
 | Frontend Hosting | GitHub Pages (`frontend/`) |
 
 ## Discovered Endpoints ({len(endpoints)})
@@ -464,8 +555,10 @@ def main() -> int:
 3. **Customize Action URL** in Firebase Authentication Templates (Password reset & Email verification) to `https://sahanan206.github.io/smart-lab/`.
 4. **Restrict Google Cloud Browser API Key** by HTTP referrer (`https://sahanan206.github.io/*`).
 5. **Keep 2-Step Verification (2FA) enabled** on email accounts since inbox access controls password reset links.
-6. **Future upgrade (SEC-001):** Add an optional user-held passphrase for zero-knowledge E2EE if storing confidential research data.
-7. **Future upgrade (SEC-002):** Replace in-memory rate limiting with Redis/Cloudflare WAF if scaling to multiple backend instances.
+6. **Vault passphrase:** Each account must create a vault passphrase and save its recovery key. Existing account data migrates when the owner completes vault setup; accounts not yet migrated retain the legacy encryption until then.
+7. **Shared production rate limiting:** Configure `REDIS_URL` on Render with the private Redis/Valkey URL. Production startup fails closed if it is missing or Redis becomes unavailable.
+8. **Trusted client IP:** Keep the Render origin reachable only through the trusted Cloudflare edge. The live audit sends forged `X-Forwarded-For` and `CF-Connecting-IP` headers and checks that neither changes the rate-limit bucket.
+9. **Firebase Authentication:** Keep Firebase's server-side abuse protections enabled and monitor project quotas; the browser cooldown is only a user-experience control.
 """,
         encoding="utf-8",
     )
@@ -505,7 +598,8 @@ def main() -> int:
             sf.write(f"# Security & Load Audit Summary\n\n- **Score:** {score}/100 ({rating})\n- **Findings:** Critical={counts['Critical']}, High={counts['High']}, Medium={counts['Medium']}, Low={counts['Low']}\n- **Test Cases:** {len(cases)}\n- **Baseline Benchmark:** {perf['rps']} req/s (avg {perf['avg_ms']} ms, p95 {perf['p95_ms']} ms, errors {perf['error_rate_pct']}%)\n\n")
 
     print(json.dumps({"score": score, "rating": rating, "findings": counts, "endpoints": len(endpoints), "test_cases": len(cases), "perf": perf, "probes": len(probes)}, indent=2))
-    return 1 if counts["Critical"] > 0 else 0
+    has_failed_tests = any(case["status"] != "PASS" for case in cases)
+    return 1 if score < 100 or has_failed_tests else 0
 
 
 if __name__ == "__main__":

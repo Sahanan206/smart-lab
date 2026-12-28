@@ -14,14 +14,17 @@ import {
   initAuth,
   linkPasswordToCurrentUser,
   listHistory,
+  onAuthError,
   onAuthChange,
   onHistoryChange,
+  onVaultUnlockRequired,
   saveHistoryEntry,
   sendPasswordReset,
   signInWithEmail,
   signInWithGoogle,
   signOutUser,
   signUpWithEmail,
+  submitVaultCredential,
   verifyResetCode,
 } from "./auth.js";
 import { destroyGrowthChart } from "./charts.js";
@@ -56,6 +59,7 @@ const state = {
   authPrefill: { email: "", name: "" },
   workspaceActive: false,
   actionFlow: null, // { mode, oobCode }
+  vaultRequest: null,
 };
 
 let cooldownTimerId = null;
@@ -811,8 +815,110 @@ function navigate(route, presetInputs = null) {
   renderRoute(safeRoute, presetInputs);
 }
 
+function showVaultGate(info) {
+  state.vaultRequest = info;
+  state.workspaceActive = false;
+  stopCooldownTimer();
+  bootLoader.classList.add("hidden");
+  appShell.classList.add("hidden");
+  authScreen.classList.remove("hidden");
+  mainEl.innerHTML = "";
+
+  if (info.phase === "recovery") {
+    authCardBody.innerHTML = `
+      <h2 class="auth-heading">Save your recovery key</h2>
+      <p class="auth-sub">This key can unlock your encrypted history if you forget the vault passphrase. It is shown only once and is not stored by SmartLab.</p>
+      <div class="field">
+        <label for="vault-recovery-key">Recovery key</label>
+        <textarea id="vault-recovery-key" rows="3" readonly>${escapeHtml(info.recoveryKey)}</textarea>
+      </div>
+      <div class="security-tip">Store this recovery key somewhere private and separate from your password. Losing both it and your passphrase permanently locks your encrypted history.</div>
+      <label class="auth-hint"><input id="vault-recovery-saved" type="checkbox" /> I saved the recovery key</label>
+      <button type="button" class="btn btn-full" id="vault-recovery-continue" disabled>Continue to workspace</button>
+      <button type="button" class="btn-link" id="vault-cancel">Sign out</button>
+    `;
+    const saved = authCardBody.querySelector("#vault-recovery-saved");
+    const continueButton = authCardBody.querySelector("#vault-recovery-continue");
+    saved.addEventListener("change", () => {
+      continueButton.disabled = !saved.checked;
+    });
+    continueButton.addEventListener("click", async () => {
+      try {
+        await submitVaultCredential("", "confirm-recovery");
+      } catch (err) {
+        showVaultError(err.message);
+      }
+    });
+  } else {
+    const isSetup = info.phase === "setup";
+    authCardBody.innerHTML = `
+      <h2 class="auth-heading">${isSetup ? "Protect your encrypted history" : "Unlock your encrypted history"}</h2>
+      <p class="auth-sub">${isSetup
+        ? "Create a vault passphrase. It never leaves this browser and cannot be reset. Existing history will be migrated before the workspace opens."
+        : `Enter the vault passphrase for ${escapeHtml(info.email)}. It is different from your sign-in password.`}</p>
+      <div id="vault-message" aria-live="polite"></div>
+      <form id="vault-form">
+        <div class="field">
+          <label for="vault-passphrase">${isSetup ? "New vault passphrase (12+ characters)" : "Vault passphrase"}</label>
+          <input id="vault-passphrase" type="password" autocomplete="off" required />
+        </div>
+        ${isSetup ? `<div class="field">
+          <label for="vault-passphrase-confirm">Confirm vault passphrase</label>
+          <input id="vault-passphrase-confirm" type="password" autocomplete="off" required />
+        </div>` : ""}
+        <button type="submit" class="btn btn-full" id="vault-submit">${isSetup ? "Create encrypted vault" : "Unlock workspace"}</button>
+      </form>
+      ${!isSetup ? `<button type="button" class="btn-link" id="vault-use-recovery">Use recovery key instead</button>` : ""}
+      <button type="button" class="btn-link" id="vault-cancel">Sign out</button>
+    `;
+    let credentialKind = "passphrase";
+    const input = authCardBody.querySelector("#vault-passphrase");
+    const form = authCardBody.querySelector("#vault-form");
+    authCardBody.querySelector("#vault-use-recovery")?.addEventListener("click", () => {
+      credentialKind = "recovery";
+      authCardBody.querySelector("label[for='vault-passphrase']").textContent = "Recovery key";
+      input.autocomplete = "off";
+      input.value = "";
+      input.focus();
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const passphrase = input.value;
+      const confirmation = authCardBody.querySelector("#vault-passphrase-confirm")?.value;
+      const submit = authCardBody.querySelector("#vault-submit");
+      if (isSetup && passphrase !== confirmation) {
+        showVaultError("The vault passphrases do not match.");
+        return;
+      }
+      submit.disabled = true;
+      try {
+        await submitVaultCredential(passphrase, credentialKind);
+      } catch (err) {
+        showVaultError(err.message);
+        submit.disabled = false;
+      }
+    });
+  }
+
+  authCardBody.querySelector("#vault-cancel").addEventListener("click", async () => {
+    state.vaultRequest = null;
+    await signOutUser();
+    showAuthGate();
+  });
+}
+
+function showVaultError(message) {
+  const element = authCardBody.querySelector("#vault-message");
+  if (element) {
+    element.innerHTML = `<div class="callout error" style="margin:0 0 14px;">${escapeHtml(message)}</div>`;
+  } else {
+    showToast(message);
+  }
+}
+
 function showAuthGate() {
   if (state.actionFlow) return;
+  state.vaultRequest = null;
   state.workspaceActive = false;
   state.history = [];
   updateBadge();
@@ -826,6 +932,7 @@ function showAuthGate() {
 
 async function showWorkspace(user) {
   if (state.actionFlow) return;
+  state.vaultRequest = null;
   stopCooldownTimer();
   bootLoader.classList.add("hidden");
   authScreen.classList.add("hidden");
@@ -893,6 +1000,14 @@ async function boot() {
     if (state.route === "overview" || state.route === "history") {
       renderRoute(state.route);
     }
+  });
+
+  onVaultUnlockRequired(showVaultGate);
+
+  onAuthError((error) => {
+    if (state.actionFlow) return;
+    state.authNotice = error?.message || "Unable to unlock your encrypted workspace. Please try again.";
+    showAuthGate();
   });
 
   onAuthChange((user) => {

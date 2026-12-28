@@ -66,6 +66,8 @@ jobs:
         env:
           API_BASE_URL: "https://smart-lab-v9i9.onrender.com"
         run: |
+          python -m pip install --quiet -r backend/requirements.txt pytest
+          python -m pytest -q qa/security/test_rate_limit_store.py qa/security/test_security_audit.py
           python -m py_compile backend/__init__.py backend/calculations.py backend/main.py
           python qa/security/run_security_audit.py --api-url "$API_BASE_URL" --bench-vus 100 --bench-duration 60
 

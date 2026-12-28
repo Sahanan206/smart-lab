@@ -8,7 +8,12 @@
  * - Client-side AES-GCM-256 encryption per record + strict auth.uid isolation.
  */
 
-import { decryptPayload, encryptPayload } from "./crypto.js";
+import {
+  clearCryptoKeyCache,
+  decryptPayload,
+  encryptPayload,
+  generateSecret,
+} from "./crypto.js";
 import { clearAuthCooldown, evaluatePassword, recordAuthAttempt } from "./security.js";
 
 const FIREBASE_VERSION = "11.1.0";
@@ -22,8 +27,12 @@ let liveUnsubscribe = null;
 let verifyingGoogleUser = false;
 let lastSaveSignature = "";
 let lastSaveTime = 0;
+const activeVaults = new Map();
+const vaultListeners = new Set();
+let pendingVaultAccess = null;
 
 const authListeners = new Set();
+const authErrorListeners = new Set();
 const historyListeners = new Set();
 
 export function isAuthConfigured() {
@@ -38,6 +47,11 @@ export function getCurrentUser() {
 export function onAuthChange(cb) {
   authListeners.add(cb);
   return () => authListeners.delete(cb);
+}
+
+export function onAuthError(cb) {
+  authErrorListeners.add(cb);
+  return () => authErrorListeners.delete(cb);
 }
 
 export function onHistoryChange(cb) {
@@ -70,6 +84,16 @@ function notifyAuth() {
   }
 }
 
+function notifyAuthError(error) {
+  for (const cb of authErrorListeners) {
+    try {
+      cb(error);
+    } catch {
+      // Ignore listener errors; authentication remains blocked.
+    }
+  }
+}
+
 function notifyHistory(rows) {
   for (const cb of historyListeners) {
     try {
@@ -80,12 +104,36 @@ function notifyHistory(rows) {
   }
 }
 
-function getUserCryptoContext(uid) {
+function getLegacyCryptoContext(uid) {
   const domain = window.SMARTLAB_CONFIG?.FIREBASE_CONFIG?.projectId || "smartlab";
   return {
     secret: `smartlab:${uid}:${domain}`,
     salt: `smartlab-e2e-salt:${uid}`,
   };
+}
+
+function getVaultCryptoContext(uid) {
+  const vault = activeVaults.get(uid);
+  if (!vault) {
+    throw new Error("Unlock your encrypted history before continuing.");
+  }
+  return vault;
+}
+
+export function onVaultUnlockRequired(cb) {
+  vaultListeners.add(cb);
+  if (pendingVaultAccess) cb(pendingVaultAccess.info);
+  return () => vaultListeners.delete(cb);
+}
+
+function notifyVaultUnlockRequired(info) {
+  for (const cb of vaultListeners) {
+    try {
+      cb(info);
+    } catch {
+      // Ignore UI listener errors; vault access remains pending.
+    }
+  }
 }
 
 async function ensureFirebase() {
@@ -127,7 +175,7 @@ async function readEncryptedProfile(uid) {
     const snap = await fb.dbMod.get(fb.dbMod.ref(fb.db, `users/${uid}/profile`));
     if (!snap.exists()) return null;
     const raw = snap.val();
-    const { secret, salt } = getUserCryptoContext(uid);
+    const { secret, salt } = getVaultCryptoContext(uid);
     return await decryptPayload(raw, secret, salt);
   } catch {
     return null;
@@ -144,6 +192,213 @@ async function hasExistingProfile(uid) {
   }
 }
 
+async function initializeVault(uid, passphrase) {
+  const userRef = fb.dbMod.ref(fb.db, `users/${uid}`);
+  const vaultRef = fb.dbMod.ref(fb.db, `users/${uid}/vault`);
+  const lockToken = generateSecret(18);
+  const lock = await fb.dbMod.runTransaction(vaultRef, (current) => {
+    if (current?.status === "ready") return;
+    if (
+      current?.status === "initializing" &&
+      Date.now() - Number(current.started_at || 0) < 10 * 60_000
+    ) {
+      return;
+    }
+    return {
+      version: 2,
+      status: "initializing",
+      token: lockToken,
+      started_at: Date.now(),
+    };
+  });
+  if (!lock.committed || lock.snapshot.val()?.token !== lockToken) {
+    throw new Error("Vault setup is already active on another device. Please try again shortly.");
+  }
+
+  try {
+    const snapshot = await fb.dbMod.get(userRef);
+    const root = snapshot.val() || {};
+    const dataSalt = generateSecret(16);
+    const passphraseSalt = generateSecret(16);
+    const recoverySalt = generateSecret(16);
+    const masterSecret = generateSecret(32);
+    const recoveryKey = generateSecret(32);
+    const passphraseWrap = await encryptPayload({ secret: masterSecret }, passphrase, passphraseSalt);
+    const recoveryWrap = await encryptPayload({ secret: masterSecret }, recoveryKey, recoverySalt);
+    const now = new Date().toISOString();
+    const updates = {
+      vault: {
+        version: 2,
+        status: "ready",
+        data_salt: dataSalt,
+        passphrase_salt: passphraseSalt,
+        passphrase_wrap: passphraseWrap,
+        recovery_salt: recoverySalt,
+        recovery_wrap: recoveryWrap,
+        updated_at: now,
+      },
+    };
+    const legacy = getLegacyCryptoContext(uid);
+
+    if (root.profile) {
+      let profile;
+      try {
+        profile = await decryptPayload(root.profile, legacy.secret, legacy.salt);
+      } catch {
+        throw new Error(
+          "The existing encrypted profile could not be migrated. Your old data was left unchanged.",
+        );
+      }
+      if (!profile) {
+        throw new Error(
+          "The existing encrypted profile could not be migrated. Your old data was left unchanged.",
+        );
+      }
+      const envelope = await encryptPayload(profile, masterSecret, dataSalt);
+      updates.profile = {
+        ...envelope,
+        updated_at: root.profile.updated_at || now,
+      };
+    }
+
+    if (root.calculations && typeof root.calculations === "object") {
+      for (const [id, record] of Object.entries(root.calculations)) {
+        let body;
+        try {
+          body = await decryptPayload(record, legacy.secret, legacy.salt);
+        } catch {
+          throw new Error(
+            `Calculation ${id} could not be migrated. Existing history was left unchanged.`,
+          );
+        }
+        if (!body) {
+          throw new Error(
+            `Calculation ${id} could not be migrated. Existing history was left unchanged.`,
+          );
+        }
+        const envelope = await encryptPayload(body, masterSecret, dataSalt);
+        updates[`calculations/${id}`] = {
+          ...record,
+          ...envelope,
+        };
+      }
+    }
+
+    await fb.dbMod.update(userRef, updates);
+    clearCryptoKeyCache();
+    activeVaults.set(uid, { secret: masterSecret, salt: dataSalt });
+    return recoveryKey;
+  } catch (error) {
+    await fb.dbMod.runTransaction(vaultRef, (current) => {
+      if (current?.token === lockToken) return null;
+    });
+    throw error;
+  }
+}
+
+async function unlockVault(uid, credential, kind) {
+  const vaultRef = fb.dbMod.ref(fb.db, `users/${uid}/vault`);
+  const snapshot = await fb.dbMod.get(vaultRef);
+  const vault = snapshot.val();
+  if (vault?.version !== 2 || vault?.status !== "ready") {
+    throw new Error("Encrypted history is not ready to unlock. Please try again.");
+  }
+
+  const isRecovery = kind === "recovery";
+  const salt = isRecovery ? vault.recovery_salt : vault.passphrase_salt;
+  const envelope = isRecovery ? vault.recovery_wrap : vault.passphrase_wrap;
+  let wrapped;
+  try {
+    wrapped = await decryptPayload(envelope, credential, salt);
+  } catch {
+    throw new Error(isRecovery ? "Invalid recovery key." : "Incorrect vault passphrase.");
+  }
+  if (!wrapped?.secret || !vault.data_salt) {
+    throw new Error("The encrypted vault metadata is invalid.");
+  }
+  activeVaults.set(uid, { secret: wrapped.secret, salt: vault.data_salt });
+}
+
+export async function submitVaultCredential(credential, kind = "passphrase") {
+  const request = pendingVaultAccess;
+  if (!request) throw new Error("There is no encrypted vault waiting to be unlocked.");
+
+  if (request.info.phase === "setup") {
+    if (kind !== "passphrase" || String(credential).length < 12) {
+      throw new Error("Create a vault passphrase with at least 12 characters.");
+    }
+    const recoveryKey = await initializeVault(request.user.uid, String(credential));
+    request.info = {
+      phase: "recovery",
+      email: request.user.email || "",
+      recoveryKey,
+    };
+    notifyVaultUnlockRequired(request.info);
+    return { phase: "recovery" };
+  }
+
+  if (request.info.phase === "recovery") {
+    if (kind !== "confirm-recovery") {
+      throw new Error("Save the recovery key before continuing.");
+    }
+    pendingVaultAccess = null;
+    request.resolve();
+    return { phase: "complete" };
+  }
+
+  await unlockVault(request.user.uid, String(credential), kind);
+  pendingVaultAccess = null;
+  request.resolve();
+  return { phase: "complete" };
+}
+
+async function ensureVaultAccess(user) {
+  if (pendingVaultAccess && pendingVaultAccess.user.uid !== user.uid) {
+    cancelPendingVaultAccess();
+  }
+  if (activeVaults.size && !activeVaults.has(user.uid)) {
+    activeVaults.clear();
+    clearCryptoKeyCache();
+  }
+  if (pendingVaultAccess?.user.uid === user.uid) {
+    return pendingVaultAccess.promise;
+  }
+  if (activeVaults.has(user.uid)) return;
+  if (pendingVaultAccess) {
+    throw new Error("Another account's encrypted vault is still waiting to be unlocked.");
+  }
+
+  const info = { phase: "checking", email: user.email || "" };
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  const request = { user, info, promise, resolve, reject };
+  pendingVaultAccess = request;
+
+  try {
+    const snapshot = await fb.dbMod.get(fb.dbMod.ref(fb.db, `users/${user.uid}/vault`));
+    if (pendingVaultAccess !== request) return promise;
+    info.phase = snapshot.val()?.status === "ready" ? "unlock" : "setup";
+  } catch (error) {
+    if (pendingVaultAccess === request) pendingVaultAccess = null;
+    reject(error);
+    throw error;
+  }
+
+  notifyVaultUnlockRequired(info);
+  return promise;
+}
+
+function cancelPendingVaultAccess() {
+  if (!pendingVaultAccess) return;
+  const request = pendingVaultAccess;
+  pendingVaultAccess = null;
+  request.reject(new Error("Encrypted vault unlock was cancelled."));
+}
+
 async function saveEncryptedProfile(user, forceHasPassword = false) {
   if (!fb || !user) return;
   try {
@@ -153,7 +408,7 @@ async function saveEncryptedProfile(user, forceHasPassword = false) {
       forceHasPassword || existing?.hasPassword || providers.includes("password"),
     );
 
-    const { secret, salt } = getUserCryptoContext(user.uid);
+    const { secret, salt } = getVaultCryptoContext(user.uid);
     const now = new Date().toISOString();
     const env = await encryptPayload(
       {
@@ -180,7 +435,7 @@ async function saveEncryptedProfile(user, forceHasPassword = false) {
 async function decryptSnapshot(snap, uid) {
   const raw = snap.val();
   if (!raw || typeof raw !== "object") return [];
-  const { secret, salt } = getUserCryptoContext(uid);
+  const { secret, salt } = getVaultCryptoContext(uid);
 
   const items = await Promise.all(
     Object.entries(raw).map(async ([id, record]) => {
@@ -237,7 +492,7 @@ async function activateUser(user, forceHasPassword = false) {
   }
   const freshUser = fb?.auth?.currentUser || user;
 
-  // Check both live providerData AND saved encrypted profile flag.
+  await ensureVaultAccess(freshUser);
   const existingProfile = await readEncryptedProfile(freshUser.uid);
   const providers = (freshUser.providerData || []).map((p) => p.providerId);
   const hasPassword = Boolean(
@@ -245,7 +500,7 @@ async function activateUser(user, forceHasPassword = false) {
   );
 
   currentUser = toUserSummary(freshUser, hasPassword);
-  saveEncryptedProfile(freshUser, hasPassword);
+  await saveEncryptedProfile(freshUser, hasPassword);
   attachLiveListener(freshUser.uid);
   notifyAuth();
 }
@@ -282,12 +537,24 @@ export async function initAuth() {
           return;
         }
         detachLiveListener();
-        if (user) {
-          await activateUser(user, false);
-        } else {
+        try {
+          if (user) {
+            await activateUser(user, false);
+          } else {
+            cancelPendingVaultAccess();
+            activeVaults.clear();
+            clearCryptoKeyCache();
+            currentUser = null;
+            notifyHistory([]);
+            notifyAuth();
+          }
+        } catch (error) {
           currentUser = null;
           notifyHistory([]);
           notifyAuth();
+          if (error?.message !== "Encrypted vault unlock was cancelled.") {
+            notifyAuthError(error);
+          }
         }
         if (!resolved) {
           resolved = true;
@@ -295,9 +562,10 @@ export async function initAuth() {
         }
       });
     });
-  } catch {
+  } catch (error) {
     currentUser = null;
     notifyAuth();
+    notifyAuthError(error);
     return null;
   }
 }
@@ -569,6 +837,9 @@ export async function applyRecoveryCode(oobCode) {
 
 export async function signOutUser() {
   detachLiveListener();
+  cancelPendingVaultAccess();
+  activeVaults.clear();
+  clearCryptoKeyCache();
   lastSaveSignature = "";
   lastSaveTime = 0;
   if (fb) {
@@ -609,7 +880,7 @@ export async function saveHistoryEntry(calculationType, inputs, result) {
 
   const createdAt = new Date().toISOString();
   try {
-    const { secret, salt } = getUserCryptoContext(currentUser.uid);
+    const { secret, salt } = getVaultCryptoContext(currentUser.uid);
     const env = await encryptPayload({ inputs: cleanInputs, result: cleanResult }, secret, salt);
     const newRef = await fb.dbMod.push(fb.dbMod.ref(fb.db, `users/${currentUser.uid}/calculations`), {
       ...env,

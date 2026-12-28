@@ -4,7 +4,8 @@ FastAPI calculation service for SmartLab Pro.
 
 ## Security & Reliability
 
-- **Rate limiting:** Thread-safe, memory-bounded per-IP sliding-window limiter (`60` req/min on `/api/v1/*`, `120` req/min on `/health`). Excess requests return `429 Too Many Requests` with `Retry-After` and `X-RateLimit-*` headers.
+- **Rate limiting:** Atomic Redis-backed sliding-window limiter shared across instances (`60` req/min on `/api/v1/*`, `120` req/min on `/health`). Excess requests return `429 Too Many Requests` with `Retry-After` and `X-RateLimit-*` headers. Local development uses a process-local limiter when `REDIS_URL` is unset; Render refuses to start without Redis.
+- **Client IP:** On Render, the limiter uses Cloudflare's edge-provided `CF-Connecting-IP` only when a Cloudflare `CF-Ray` marker is present. It ignores client-controlled `X-Forwarded-For`.
 - **Payload size guard:** Rejects requests larger than `32 KB` (`413 Payload Too Large`).
 - **CORS:** Defaults to `https://sahanan206.github.io` and wraps even `429`/`413` responses so browsers handle errors cleanly.
 - **Security headers:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Cache-Control: no-store` on `/api/*`.
@@ -19,6 +20,7 @@ FastAPI calculation service for SmartLab Pro.
 | `SMARTLAB_RATE_LIMIT_PER_MIN` | `60` | API requests allowed per IP per minute |
 | `SMARTLAB_HEALTH_LIMIT_PER_MIN` | `120` | Health/root requests allowed per IP per minute |
 | `SMARTLAB_MAX_BODY_BYTES` | `32768` | Maximum allowed request body size |
+| `REDIS_URL` | unset locally; required on Render | Private Redis/Valkey connection URL for shared rate limits |
 
 ## Endpoints
 
@@ -37,4 +39,4 @@ FastAPI calculation service for SmartLab Pro.
 - **Branch:** `main`
 - **Build Command:** `pip install -r backend/requirements.txt`
 - **Start Command:** `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`
-- **Environment Variable:** `SMARTLAB_CORS_ORIGINS=https://sahanan206.github.io`
+- **Required Environment Variables:** `SMARTLAB_CORS_ORIGINS=https://sahanan206.github.io`, `REDIS_URL=<private Redis/Valkey URL>`

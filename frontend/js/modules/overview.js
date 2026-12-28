@@ -111,7 +111,7 @@ export function renderOverview(container, ctx) {
             </div>`
           : `<div class="empty-state">
               <div style="font-size:24px;">🧬</div>
-              <p>No saved calculations yet. Every calculation is encrypted and saved automatically when you run it.</p>
+              <p>No saved calculations yet. Every calculation is encrypted with your vault key and saved automatically when you run it.</p>
             </div>`
       }
     </section>

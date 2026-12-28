@@ -1,0 +1,81 @@
+from __future__ import annotations
+
+from qa.security.run_security_audit import (
+    build_security_test_cases,
+    probe_live_api,
+    run_sast_checks,
+)
+
+
+class _Response:
+    status = 200
+
+    def __init__(self, remaining: int) -> None:
+        self.headers = {"X-RateLimit-Remaining": str(remaining)}
+
+    def __enter__(self) -> _Response:
+        return self
+
+    def __exit__(self, *_args) -> None:
+        return None
+
+
+def test_sast_has_no_scored_findings() -> None:
+    findings = run_sast_checks()
+
+    assert not [finding for finding in findings if finding["severity"] != "Info"]
+
+
+def test_live_probe_checks_forwarded_header_bucket(monkeypatch) -> None:
+    requests = []
+
+    def fake_urlopen(request, timeout):
+        requests.append(request)
+        return _Response(120 - len(requests))
+
+    monkeypatch.setattr("qa.security.run_security_audit.urllib.request.urlopen", fake_urlopen)
+
+    probes = probe_live_api("https://api.example.test")
+    spoof_probe = next(probe for probe in probes if probe["probe"] == "Forwarded-IP spoof resistance")
+    spoofed_requests = [
+        {name.lower() for name in request.headers}
+        for request in requests
+        if "198.51.100.73" in request.headers.values()
+    ]
+
+    assert spoof_probe["status"] == "PASS"
+    assert len(requests) == 10
+    assert any("x-forwarded-for" in headers for headers in spoofed_requests)
+    assert any("cf-connecting-ip" in headers for headers in spoofed_requests)
+
+    cases = build_security_test_cases(probes)
+    assert len(cases) == 470
+    assert next(case for case in cases if case["id"] == "SEC_DAST_002")["status"] == "PASS"
+
+
+def test_live_probe_fails_when_forged_forwarded_ip_gets_new_bucket(monkeypatch) -> None:
+    requests = []
+
+    def fake_urlopen(request, timeout):
+        requests.append(request)
+        remaining = 119 if len(requests) == 9 else 120 - len(requests)
+        return _Response(remaining)
+
+    monkeypatch.setattr("qa.security.run_security_audit.urllib.request.urlopen", fake_urlopen)
+
+    probes = probe_live_api("https://api.example.test")
+    spoof_probe = next(probe for probe in probes if probe["probe"] == "Forwarded-IP spoof resistance")
+    spoof_case = next(
+        case
+        for case in build_security_test_cases(probes)
+        if case["id"] == "SEC_DAST_002"
+    )
+
+    assert spoof_probe["status"] == "FAIL"
+    assert spoof_case["status"] == "FAIL"
+
+
+def test_dast_cases_are_skipped_without_live_probes() -> None:
+    cases = build_security_test_cases([])
+
+    assert sum(case["status"] == "SKIP" for case in cases) == 40
