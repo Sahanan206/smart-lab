@@ -59,11 +59,22 @@ def main() -> int:
         page = SmartLabAndroidPage(driver)
         try:
             assert page.is_loaded(), "SmartLab WebView failed to load"
-            webview_available = page.switch_to_webview()
-            current_url = driver.current_url if webview_available else ""
-            page_src = driver.page_source if webview_available else ""
-            if webview_available:
-                page.switch_to_native()
+            webview_available = False
+            current_url = ""
+            page_src = ""
+            try:
+                webview_available = page.switch_to_webview()
+                if webview_available:
+                    current_url = driver.current_url or ""
+                    page_src = driver.page_source or ""
+                    page.switch_to_native()
+            except Exception as wv_exc:
+                webview_available = False
+                try:
+                    page.switch_to_native()
+                except Exception:
+                    pass
+                (logs_dir / "webview-warning.log").write_text(f"WebView switch warning: {wv_exc}\n", encoding="utf-8")
 
             for case in catalog:
                 t0 = time.perf_counter()
