@@ -2,7 +2,7 @@ name: Deploy SmartLab Frontend to GitHub Pages
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, production ]
     paths:
       - 'frontend/**'
       - '.github/workflows/deploy-pages.yml'
@@ -18,8 +18,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  verify:
+    name: Verify Frontend Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Verify required frontend files exist
+        run: |
+          for file in frontend/index.html frontend/config.js frontend/css/styles.css frontend/js/app.js frontend/js/api.js frontend/js/calculations.js; do
+            test -f "$file" || (echo "Missing required file: $file" && exit 1)
+          done
+
+      - name: Syntax-check all frontend JavaScript files
+        run: |
+          find frontend -name '*.js' -type f | while read -r file; do
+            echo "Checking $file"
+            node --check "$file"
+          done
+
+      - name: Verify JS calculation parity
+        run: |
+          node --input-type=module -e "
+            import { calculateBuffer, convertUnits, calculateMedia, simulateGrowth } from './frontend/js/calculations.js';
+            const b = calculateBuffer({ target_ph: 7.4, pka: 7.2, concentration_mm: 100, volume_ml: 500, acid_mw: 120, base_mw: 142 });
+            const c = convertUnits({ category: 'Volume', conversion: 'µL → mL', value: 250 });
+            const m = calculateMedia({ concentration_g_l: 25, volume_l: 0.5 });
+            const g = simulateGrowth({ initial_od: 0.05, maximum_od: 2.0, growth_rate: 0.5, duration_hours: 24, interval_hours: 1, glucose_g_l: 10 });
+            if (Math.abs(b.acid_mass_g - 2.32117908) > 1e-6) throw new Error('Buffer acid mismatch');
+            if (Math.abs(b.base_mass_g - 4.35327142) > 1e-6) throw new Error('Buffer base mismatch');
+            if (c.result !== 0.25) throw new Error('Conversion mismatch');
+            if (m.required_mass_g !== 12.5) throw new Error('Media mismatch');
+            if (g.points.length !== 25) throw new Error('Growth points mismatch');
+            console.log('All frontend verification checks passed.');
+          "
+
   deploy:
     name: Deploy SmartLab Website
+    needs: verify
     runs-on: ubuntu-latest
     environment:
       name: github-pages
