@@ -9,12 +9,14 @@
  */
 
 import { decryptPayload, encryptPayload } from "./crypto.js";
+import { clearAuthCooldown, evaluatePassword, recordAuthAttempt } from "./security.js";
 
 const FIREBASE_VERSION = "11.1.0";
 const MAX_ITEMS = 100;
 
 let fb = null; // { auth, db, authMod, dbMod }
 let initPromise = null;
+let authStateInitialized = false;
 let currentUser = null;
 let liveUnsubscribe = null;
 let verifyingGoogleUser = false;
@@ -255,8 +257,13 @@ export async function initAuth() {
     return null;
   }
 
+  if (authStateInitialized) {
+    return currentUser;
+  }
+
   try {
     const ctx = await ensureFirebase();
+    authStateInitialized = true;
     return await new Promise((resolve) => {
       let resolved = false;
       const timer = setTimeout(() => {
@@ -304,7 +311,10 @@ function formatAuthError(err) {
     case "auth/email-already-in-use":
       return "An account with this email already exists. Please sign in instead.";
     case "auth/weak-password":
-      return "Password must be at least 6 characters.";
+      return "Use at least 8 characters with uppercase, lowercase, a number, and a symbol.";
+    case "auth/invalid-action-code":
+    case "auth/expired-action-code":
+      return "This link has expired or has already been used. Please request a new one.";
     case "auth/invalid-email":
       return "Please enter a valid email address.";
     case "auth/popup-closed-by-user":
@@ -334,6 +344,13 @@ function formatAuthError(err) {
 export function isEmbeddedAndroidWebView() {
   const ua = navigator.userAgent || "";
   return /SmartLabAndroid/i.test(ua) || (/Android/i.test(ua) && /;\s*wv\)/i.test(ua));
+}
+
+function getActionCodeSettings() {
+  return {
+    url: `${window.location.origin}${window.location.pathname}`,
+    handleCodeInApp: false,
+  };
 }
 
 export async function signInWithGoogle() {
@@ -375,9 +392,11 @@ export async function signInWithGoogle() {
       }
     }
 
+    clearAuthCooldown("signin");
     await activateUser(cred.user, false);
     return { blocked: false };
   } catch (err) {
+    recordAuthAttempt("google");
     throw new Error(formatAuthError(err));
   } finally {
     verifyingGoogleUser = false;
@@ -389,26 +408,33 @@ export async function signInWithEmail(email, password) {
   if (!ctx) throw new Error("Sign-in is unavailable right now.");
   try {
     const cred = await ctx.authMod.signInWithEmailAndPassword(ctx.auth, email.trim(), password);
-    // Logging in with Email+Password proves a password exists — persist hasPassword = true.
+    clearAuthCooldown("signin");
     await activateUser(cred.user, true);
   } catch (err) {
+    recordAuthAttempt("signin");
     throw new Error(formatAuthError(err));
   }
 }
 
 export async function signUpWithEmail(email, password, fullName) {
+  const strength = evaluatePassword(password);
+  if (!strength.ok) {
+    throw new Error("Please choose a stronger password that meets all requirements.");
+  }
   const ctx = await ensureFirebase();
   if (!ctx) throw new Error("Sign-in is unavailable right now.");
   try {
+    recordAuthAttempt("signup");
     const cred = await ctx.authMod.createUserWithEmailAndPassword(ctx.auth, email.trim(), password);
     if (fullName?.trim() && cred.user) {
       await ctx.authMod.updateProfile(cred.user, { displayName: fullName.trim() });
     }
     try {
-      await ctx.authMod.sendEmailVerification(cred.user);
+      await ctx.authMod.sendEmailVerification(cred.user, getActionCodeSettings());
     } catch {
       // Non-blocking
     }
+    clearAuthCooldown("signin");
     await activateUser(cred.user, true);
   } catch (err) {
     throw new Error(formatAuthError(err));
@@ -416,6 +442,10 @@ export async function signUpWithEmail(email, password, fullName) {
 }
 
 export async function linkPasswordToCurrentUser(newPassword) {
+  const strength = evaluatePassword(newPassword);
+  if (!strength.ok) {
+    throw new Error("Please choose a stronger password that meets all requirements.");
+  }
   if (!fb || !fb.auth.currentUser) {
     throw new Error("Please sign in first.");
   }
@@ -427,18 +457,20 @@ export async function linkPasswordToCurrentUser(newPassword) {
     const credential = fb.authMod.EmailAuthProvider.credential(user.email, newPassword);
     await fb.authMod.linkWithCredential(user, credential);
     await user.reload();
+    clearAuthCooldown("linkpw");
     currentUser = toUserSummary(fb.auth.currentUser, true);
     await saveEncryptedProfile(fb.auth.currentUser, true);
     notifyAuth();
     return { alreadyLinked: false };
   } catch (err) {
-    // If Firebase reports a password is already linked, sync the profile flag & hide the button!
     if (err?.code === "auth/provider-already-linked" || err?.code === "auth/email-already-in-use") {
+      clearAuthCooldown("linkpw");
       currentUser = toUserSummary(user, true);
       await saveEncryptedProfile(user, true);
       notifyAuth();
       return { alreadyLinked: true };
     }
+    recordAuthAttempt("linkpw");
     throw new Error(formatAuthError(err));
   }
 }
@@ -446,8 +478,90 @@ export async function linkPasswordToCurrentUser(newPassword) {
 export async function sendPasswordReset(email) {
   const ctx = await ensureFirebase();
   if (!ctx) throw new Error("Sign-in is unavailable right now.");
+  // Always record cooldown immediately to prevent reset-email flooding.
+  recordAuthAttempt("reset");
   try {
-    await ctx.authMod.sendPasswordResetEmail(ctx.auth, email.trim());
+    await ctx.authMod.sendPasswordResetEmail(ctx.auth, email.trim(), getActionCodeSettings());
+  } catch (err) {
+    // Do not leak whether the account exists; only surface formatting/rate-limit errors.
+    if (
+      err?.code === "auth/invalid-email" ||
+      err?.code === "auth/too-many-requests" ||
+      err?.code === "auth/operation-not-allowed"
+    ) {
+      throw new Error(formatAuthError(err));
+    }
+  }
+}
+
+/* ── In-App Firebase Action Link Handlers (Reset / Verify / Recover) ────── */
+
+export async function verifyResetCode(oobCode) {
+  const ctx = await ensureFirebase();
+  if (!ctx) throw new Error("Service is unavailable right now.");
+  try {
+    const email = await ctx.authMod.verifyPasswordResetCode(ctx.auth, oobCode);
+    return email;
+  } catch (err) {
+    throw new Error(formatAuthError(err));
+  }
+}
+
+export async function confirmResetPassword(oobCode, newPassword) {
+  const strength = evaluatePassword(newPassword);
+  if (!strength.ok) {
+    throw new Error("Please choose a stronger password that meets all requirements.");
+  }
+  const ctx = await ensureFirebase();
+  if (!ctx) throw new Error("Service is unavailable right now.");
+  try {
+    await ctx.authMod.confirmPasswordReset(ctx.auth, oobCode, newPassword);
+    // Clear any stale local lockout after a legitimate verified reset.
+    clearAuthCooldown("signin");
+    try {
+      await ctx.authMod.signOut(ctx.auth);
+    } catch {
+      // ignore
+    }
+  } catch (err) {
+    throw new Error(formatAuthError(err));
+  }
+}
+
+export async function applyVerificationCode(oobCode) {
+  const ctx = await ensureFirebase();
+  if (!ctx) throw new Error("Service is unavailable right now.");
+  try {
+    await ctx.authMod.applyActionCode(ctx.auth, oobCode);
+    if (ctx.auth.currentUser) {
+      try {
+        await ctx.auth.currentUser.reload();
+        currentUser = toUserSummary(ctx.auth.currentUser, currentUser?.hasPassword);
+        notifyAuth();
+      } catch {
+        // ignore
+      }
+    }
+  } catch (err) {
+    throw new Error(formatAuthError(err));
+  }
+}
+
+export async function applyRecoveryCode(oobCode) {
+  const ctx = await ensureFirebase();
+  if (!ctx) throw new Error("Service is unavailable right now.");
+  try {
+    const info = await ctx.authMod.checkActionCode(ctx.auth, oobCode);
+    await ctx.authMod.applyActionCode(ctx.auth, oobCode);
+    const email = info?.data?.email || "";
+    if (email) {
+      try {
+        await ctx.authMod.sendPasswordResetEmail(ctx.auth, email, getActionCodeSettings());
+      } catch {
+        // ignore
+      }
+    }
+    return email;
   } catch (err) {
     throw new Error(formatAuthError(err));
   }

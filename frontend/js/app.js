@@ -1,10 +1,14 @@
 /**
- * SmartLab Pro — Auth-gated SPA router, account linking, and live history sync.
+ * SmartLab Pro — Auth-gated SPA router, custom password-reset/verify flow,
+ * progressive anti-spam cooldown timers, and live encrypted history sync.
  */
 
 import { preloadConversionOptions } from "./api.js";
 import {
+  applyRecoveryCode,
+  applyVerificationCode,
   clearHistory,
+  confirmResetPassword,
   deleteHistoryEntry,
   getCurrentUser,
   initAuth,
@@ -18,6 +22,7 @@ import {
   signInWithGoogle,
   signOutUser,
   signUpWithEmail,
+  verifyResetCode,
 } from "./auth.js";
 import { destroyGrowthChart } from "./charts.js";
 import { renderBuffer } from "./modules/buffer.js";
@@ -26,6 +31,12 @@ import { renderGrowth } from "./modules/growth.js";
 import { renderHistory } from "./modules/history.js";
 import { renderMedia } from "./modules/media.js";
 import { renderOverview } from "./modules/overview.js";
+import {
+  bindPasswordMeter,
+  formatCountdown,
+  getCooldownState,
+  renderPasswordMeterHtml,
+} from "./security.js";
 import { escapeHtml, showToast } from "./utils.js";
 
 const ROUTE_META = {
@@ -44,7 +55,10 @@ const state = {
   authNotice: "",
   authPrefill: { email: "", name: "" },
   workspaceActive: false,
+  actionFlow: null, // { mode, oobCode }
 };
+
+let cooldownTimerId = null;
 
 const bootLoader = document.getElementById("boot-loader");
 const authScreen = document.getElementById("auth-screen");
@@ -55,6 +69,13 @@ const topbarTitle = document.getElementById("topbar-title");
 const sidebar = document.getElementById("sidebar");
 const backdrop = document.getElementById("sidebar-backdrop");
 const historyBadge = document.getElementById("history-count-badge");
+
+function stopCooldownTimer() {
+  if (cooldownTimerId) {
+    clearInterval(cooldownTimerId);
+    cooldownTimerId = null;
+  }
+}
 
 function closeSidebar() {
   sidebar.classList.remove("open");
@@ -98,6 +119,64 @@ function wirePasswordToggles(root) {
   });
 }
 
+function wireMatchIndicator(passInput, confirmInput, msgEl) {
+  if (!passInput || !confirmInput || !msgEl) return;
+  const update = () => {
+    if (!confirmInput.value) {
+      msgEl.textContent = "";
+      msgEl.className = "pw-match hidden";
+      return;
+    }
+    const ok = passInput.value === confirmInput.value;
+    msgEl.className = `pw-match ${ok ? "ok" : "err"}`;
+    msgEl.textContent = ok ? "✓ Passwords match" : "✕ Passwords do not match";
+  };
+  passInput.addEventListener("input", update);
+  confirmInput.addEventListener("input", update);
+}
+
+function startCooldownUI({ action, boxEl, buttonEl, idleLabel, labelPrefix }) {
+  stopCooldownTimer();
+  const render = () => {
+    const cd = getCooldownState(action);
+    if (!cd.locked) {
+      if (boxEl) {
+        boxEl.classList.add("hidden");
+        boxEl.innerHTML = "";
+      }
+      if (buttonEl) {
+        buttonEl.disabled = false;
+        buttonEl.textContent = idleLabel;
+      }
+      stopCooldownTimer();
+      return false;
+    }
+    const pct = cd.totalMs > 0 ? Math.max(0, Math.min(100, (cd.remainingMs / cd.totalMs) * 100)) : 0;
+    const text = formatCountdown(cd.remainingMs);
+    if (boxEl) {
+      boxEl.classList.remove("hidden");
+      boxEl.innerHTML = `
+        <div class="cooldown-row">
+          <span>${escapeHtml(labelPrefix)}</span>
+          <span class="cooldown-time">${text}</span>
+        </div>
+        <div class="cooldown-track">
+          <div class="cooldown-fill" style="width:${pct.toFixed(1)}%"></div>
+        </div>
+      `;
+    }
+    if (buttonEl) {
+      buttonEl.disabled = true;
+      buttonEl.textContent = `Wait ${text}`;
+    }
+    return true;
+  };
+
+  if (render()) {
+    cooldownTimerId = setInterval(render, 500);
+  }
+}
+
 function updateAccountCard(user) {
   if (!user) return;
   const avatar = document.getElementById("user-avatar");
@@ -110,7 +189,6 @@ function updateAccountCard(user) {
   emailEl.textContent = user.email || "";
   avatar.textContent = display[0].toUpperCase();
 
-  // Show 1-click "Set password" button only when account does not yet have a password linked.
   if (user.hasPassword) {
     setPwBtn.classList.add("hidden");
   } else {
@@ -118,15 +196,244 @@ function updateAccountCard(user) {
   }
 }
 
+function stripActionParams() {
+  try {
+    const clean = `${window.location.pathname}${window.location.hash}`;
+    window.history.replaceState({}, document.title, clean);
+  } catch {
+    // ignore
+  }
+}
+
+/* ── Custom In-App Firebase Action Screens (Reset / Verify / Recover) ───── */
+
+async function renderActionScreen(flow) {
+  stopCooldownTimer();
+  bootLoader.classList.add("hidden");
+  appShell.classList.add("hidden");
+  authScreen.classList.remove("hidden");
+
+  if (flow.mode === "resetPassword") {
+    authCardBody.innerHTML = `
+      <div class="action-hero info">🔐</div>
+      <h2 class="auth-heading">Checking reset link…</h2>
+      <p class="auth-sub">Please wait while we verify your one-time password reset link.</p>
+    `;
+
+    try {
+      const email = await verifyResetCode(flow.oobCode);
+      authCardBody.innerHTML = `
+        <div class="action-hero">🔐</div>
+        <h2 class="auth-heading">Set a new password</h2>
+        <p class="auth-sub">Choose a strong, unique password for your account:</p>
+        <div class="email-chip">✉ ${escapeHtml(email)}</div>
+
+        <div id="reset-msg"></div>
+
+        <form id="confirm-reset-form">
+          <div class="field">
+            <label for="rp-pass">New password</label>
+            <div class="pw-wrap">
+              <input id="rp-pass" type="password" placeholder="Create a strong password" autocomplete="new-password" required />
+              <button type="button" class="pw-toggle" data-target="rp-pass" aria-label="Show password">Show</button>
+            </div>
+          </div>
+          <div id="rp-meter-slot"></div>
+          <div class="field">
+            <label for="rp-confirm">Confirm new password</label>
+            <div class="pw-wrap">
+              <input id="rp-confirm" type="password" placeholder="Re-enter new password" autocomplete="new-password" required />
+              <button type="button" class="pw-toggle" data-target="rp-confirm" aria-label="Show password">Show</button>
+            </div>
+          </div>
+          <div id="rp-match" class="pw-match hidden"></div>
+          <button type="submit" class="btn btn-full" id="rp-submit">Update password</button>
+        </form>
+
+        <div class="security-tip">
+          <span aria-hidden="true">🛡️</span>
+          <span>This one-time link expires automatically once used. Any active sessions will be signed out after the update.</span>
+        </div>
+      `;
+
+      authCardBody.querySelector("#rp-meter-slot").innerHTML = renderPasswordMeterHtml("rp");
+      const passInput = authCardBody.querySelector("#rp-pass");
+      const confirmInput = authCardBody.querySelector("#rp-confirm");
+      const checkStrength = bindPasswordMeter(passInput, "rp", authCardBody);
+      wirePasswordToggles(authCardBody);
+      wireMatchIndicator(passInput, confirmInput, authCardBody.querySelector("#rp-match"));
+
+      authCardBody.querySelector("#confirm-reset-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const msg = authCardBody.querySelector("#reset-msg");
+        const submit = authCardBody.querySelector("#rp-submit");
+        msg.innerHTML = "";
+
+        const strength = checkStrength();
+        if (!strength.ok) {
+          msg.innerHTML = `<div class="callout error" style="margin:0 0 14px;">Please meet all 5 password requirements below.</div>`;
+          return;
+        }
+        if (passInput.value !== confirmInput.value) {
+          msg.innerHTML = `<div class="callout error" style="margin:0 0 14px;">Passwords do not match.</div>`;
+          return;
+        }
+
+        submit.disabled = true;
+        submit.textContent = "Updating…";
+        try {
+          await confirmResetPassword(flow.oobCode, passInput.value);
+          state.actionFlow = null;
+          stripActionParams();
+          authCardBody.innerHTML = `
+            <div class="action-hero">✅</div>
+            <h2 class="auth-heading">Password updated</h2>
+            <p class="auth-sub">Your password for <strong>${escapeHtml(email)}</strong> has been changed securely. You can now sign in with your new password.</p>
+            <button type="button" class="btn btn-full" id="rp-goto-signin">Go to Sign in</button>
+          `;
+      authCardBody.querySelector("#rp-goto-signin").addEventListener("click", async () => {
+            state.authMode = "signin";
+            state.authPrefill = { email, name: "" };
+            state.authNotice = "";
+            renderAuthScreen();
+            await initAuth();
+          });
+        } catch (err) {
+          msg.innerHTML = `<div class="callout error" style="margin:0 0 14px;">${escapeHtml(err.message)}</div>`;
+          submit.disabled = false;
+          submit.textContent = "Update password";
+        }
+      });
+    } catch (err) {
+      state.actionFlow = null;
+      stripActionParams();
+      authCardBody.innerHTML = `
+        <div class="action-hero err">⚠️</div>
+        <h2 class="auth-heading">Link expired or invalid</h2>
+        <p class="auth-sub">${escapeHtml(err.message)}</p>
+        <button type="button" class="btn btn-full" id="rp-request-new">Request a new reset link</button>
+        <div class="action-row" style="justify-content:center;margin-top:12px;">
+          <button type="button" class="btn-link" id="rp-back-signin">← Back to sign in</button>
+        </div>
+      `;
+      authCardBody.querySelector("#rp-request-new").addEventListener("click", async () => {
+        state.authMode = "reset";
+        state.authNotice = "";
+        renderAuthScreen();
+        await initAuth();
+      });
+      authCardBody.querySelector("#rp-back-signin").addEventListener("click", async () => {
+        state.authMode = "signin";
+        state.authNotice = "";
+        renderAuthScreen();
+        await initAuth();
+      });
+    }
+    return;
+  }
+
+  if (flow.mode === "verifyEmail") {
+    authCardBody.innerHTML = `
+      <div class="action-hero info">✉️</div>
+      <h2 class="auth-heading">Verifying email…</h2>
+      <p class="auth-sub">Confirming your email address.</p>
+    `;
+    try {
+      await applyVerificationCode(flow.oobCode);
+      state.actionFlow = null;
+      stripActionParams();
+      authCardBody.innerHTML = `
+        <div class="action-hero">✅</div>
+        <h2 class="auth-heading">Email verified</h2>
+        <p class="auth-sub">Your email address is verified. Both Email &amp; Password and Google sign-in are now securely linked to your account.</p>
+        <button type="button" class="btn btn-full" id="ve-continue">Continue to SmartLab</button>
+      `;
+      authCardBody.querySelector("#ve-continue").addEventListener("click", async () => {
+        await initAuth();
+        const user = getCurrentUser();
+        if (user) {
+          showWorkspace(user);
+        } else {
+          state.authMode = "signin";
+          renderAuthScreen();
+        }
+      });
+    } catch (err) {
+      state.actionFlow = null;
+      stripActionParams();
+      authCardBody.innerHTML = `
+        <div class="action-hero err">⚠️</div>
+        <h2 class="auth-heading">Verification link expired</h2>
+        <p class="auth-sub">${escapeHtml(err.message)}</p>
+        <button type="button" class="btn btn-full" id="ve-signin">Back to sign in</button>
+      `;
+      authCardBody.querySelector("#ve-signin").addEventListener("click", async () => {
+        state.authMode = "signin";
+        renderAuthScreen();
+        await initAuth();
+      });
+    }
+    return;
+  }
+
+  if (flow.mode === "recoverEmail") {
+    authCardBody.innerHTML = `
+      <div class="action-hero info">🛡️</div>
+      <h2 class="auth-heading">Restoring your email…</h2>
+      <p class="auth-sub">Reverting the unauthorized email change.</p>
+    `;
+    try {
+      const email = await applyRecoveryCode(flow.oobCode);
+      state.actionFlow = null;
+      stripActionParams();
+      authCardBody.innerHTML = `
+        <div class="action-hero">✅</div>
+        <h2 class="auth-heading">Account recovered</h2>
+        <p class="auth-sub">Your email${email ? ` (<strong>${escapeHtml(email)}</strong>)` : ""} has been restored and a password reset link was sent so you can secure your account.</p>
+        <button type="button" class="btn btn-full" id="rec-signin">Go to Sign in</button>
+      `;
+      authCardBody.querySelector("#rec-signin").addEventListener("click", async () => {
+        state.authMode = "signin";
+        renderAuthScreen();
+        await initAuth();
+      });
+    } catch (err) {
+      state.actionFlow = null;
+      stripActionParams();
+      authCardBody.innerHTML = `
+        <div class="action-hero err">⚠️</div>
+        <h2 class="auth-heading">Recovery link expired</h2>
+        <p class="auth-sub">${escapeHtml(err.message)}</p>
+        <button type="button" class="btn btn-full" id="rec-signin">Go to Sign in</button>
+      `;
+      authCardBody.querySelector("#rec-signin").addEventListener("click", async () => {
+        state.authMode = "signin";
+        renderAuthScreen();
+        await initAuth();
+      });
+    }
+  }
+}
+
 /* ── Auth Gate Screen ───────────────────────────────────────────────────── */
 
 function renderAuthScreen() {
+  stopCooldownTimer();
   const mode = state.authMode;
   const titles = {
     signin: { h: "Welcome back", s: "Sign in to access your private SmartLab workspace." },
-    signup: { h: "Create your account", s: "Register with email and password first. You can also use Google sign-in anytime after." },
-    reset: { h: "Reset your password", s: "Enter your email address and we'll send you a link to set a password." },
+    signup: {
+      h: "Create your account",
+      s: "Register with a strong email & password first. You can also use Google sign-in anytime after.",
+    },
+    reset: {
+      h: "Reset your password",
+      s: "Enter your email address. If an account exists, we'll send a one-time reset link straight to your inbox.",
+    },
   }[mode];
+
+  const cooldownAction = mode === "signin" ? "signin" : mode === "signup" ? "signup" : "reset";
+  const idleSubmitLabel = { signin: "Sign in", signup: "Create account", reset: "Send reset link" }[mode];
 
   authCardBody.innerHTML = `
     ${
@@ -140,6 +447,8 @@ function renderAuthScreen() {
 
     <h2 class="auth-heading">${titles.h}</h2>
     <p class="auth-sub">${titles.s}</p>
+
+    <div id="cooldown-box" class="cooldown-box hidden"></div>
 
     <div id="auth-msg">
       ${state.authNotice ? `<div class="callout warn" style="margin:0 0 14px;">${escapeHtml(state.authNotice)}</div>` : ""}
@@ -163,7 +472,7 @@ function renderAuthScreen() {
           ? `<div class="field">
                <label for="a-pass">Password</label>
                <div class="pw-wrap">
-                 <input id="a-pass" type="password" placeholder="At least 6 characters" minlength="6" autocomplete="${mode === "signin" ? "current-password" : "new-password"}" required />
+                 <input id="a-pass" type="password" placeholder="${mode === "signin" ? "Enter your password" : "Create a strong password"}" autocomplete="${mode === "signin" ? "current-password" : "new-password"}" required />
                  <button type="button" class="pw-toggle" data-target="a-pass" aria-label="Show password">Show</button>
                </div>
              </div>`
@@ -171,18 +480,18 @@ function renderAuthScreen() {
       }
       ${
         mode === "signup"
-          ? `<div class="field">
+          ? `<div id="su-meter-slot"></div>
+             <div class="field">
                <label for="a-confirm">Confirm password</label>
                <div class="pw-wrap">
-                 <input id="a-confirm" type="password" placeholder="Re-enter password" minlength="6" autocomplete="new-password" required />
+                 <input id="a-confirm" type="password" placeholder="Re-enter password" autocomplete="new-password" required />
                  <button type="button" class="pw-toggle" data-target="a-confirm" aria-label="Show password">Show</button>
                </div>
-             </div>`
+             </div>
+             <div id="su-match" class="pw-match hidden"></div>`
           : ""
       }
-      <button type="submit" class="btn btn-full" id="a-submit">
-        ${{ signin: "Sign in", signup: "Create account", reset: "Send reset link" }[mode]}
-      </button>
+      <button type="submit" class="btn btn-full" id="a-submit">${idleSubmitLabel}</button>
     </form>
 
     ${
@@ -202,14 +511,45 @@ function renderAuthScreen() {
            </button>
            <p class="auth-hint">Available for accounts already created with email &amp; password.</p>`
         : mode === "reset"
-          ? `<div class="action-row" style="justify-content:center;margin-top:14px;">
+          ? `<div class="security-tip">
+               <span aria-hidden="true">🛡️</span>
+               <span>Only someone with access to your email inbox can open the one-time reset link. For strongest protection, keep 2-Step Verification turned on for your email account.</span>
+             </div>
+             <div class="action-row" style="justify-content:center;margin-top:14px;">
                <button type="button" class="btn-link" data-auth-mode="signin">← Back to sign in</button>
              </div>`
           : `<p class="auth-hint" style="margin-top:14px;">After creating your account, you can sign in with either Email &amp; Password or Google.</p>`
     }
   `;
 
+  const submitBtn = authCardBody.querySelector("#a-submit");
+  const cooldownBox = authCardBody.querySelector("#cooldown-box");
+  const cooldownLabels = {
+    signin: "Too many failed attempts. Please wait:",
+    signup: "Please wait before creating another account:",
+    reset: "Cooldown before requesting another reset link:",
+  };
+  startCooldownUI({
+    action: cooldownAction,
+    boxEl: cooldownBox,
+    buttonEl: submitBtn,
+    idleLabel: idleSubmitLabel,
+    labelPrefix: cooldownLabels[cooldownAction],
+  });
+
   wirePasswordToggles(authCardBody);
+
+  let checkSignupStrength = null;
+  if (mode === "signup") {
+    const slot = authCardBody.querySelector("#su-meter-slot");
+    if (slot) {
+      slot.innerHTML = renderPasswordMeterHtml("su");
+      const passInput = authCardBody.querySelector("#a-pass");
+      const confirmInput = authCardBody.querySelector("#a-confirm");
+      checkSignupStrength = bindPasswordMeter(passInput, "su", authCardBody);
+      wireMatchIndicator(passInput, confirmInput, authCardBody.querySelector("#su-match"));
+    }
+  }
 
   authCardBody.querySelectorAll("[data-auth-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -220,7 +560,12 @@ function renderAuthScreen() {
   });
 
   authCardBody.querySelector("#a-google")?.addEventListener("click", async () => {
+    const gCd = getCooldownState("google");
     const msg = authCardBody.querySelector("#auth-msg");
+    if (gCd.locked) {
+      msg.innerHTML = `<div class="callout warn" style="margin:0 0 14px;">Please wait ${formatCountdown(gCd.remainingMs)} before trying Google sign-in again.</div>`;
+      return;
+    }
     const gBtn = authCardBody.querySelector("#a-google");
     msg.innerHTML = "";
     gBtn.disabled = true;
@@ -230,7 +575,7 @@ function renderAuthScreen() {
         state.authMode = "signup";
         state.authPrefill = { email: outcome.email || "", name: outcome.displayName || "" };
         state.authNotice =
-          "No account found for this email yet. Create your account with a password first — after that, you can sign in with Google anytime.";
+          "No account found for this email yet. Create your account with a strong password first — after that, you can sign in with Google anytime.";
         renderAuthScreen();
       } else {
         state.authPrefill = { email: "", name: "" };
@@ -246,9 +591,20 @@ function renderAuthScreen() {
   authCardBody.querySelector("#auth-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const msg = authCardBody.querySelector("#auth-msg");
-    const submit = authCardBody.querySelector("#a-submit");
+    const cd = getCooldownState(cooldownAction);
+    if (cd.locked) {
+      startCooldownUI({
+        action: cooldownAction,
+        boxEl: cooldownBox,
+        buttonEl: submitBtn,
+        idleLabel: idleSubmitLabel,
+        labelPrefix: cooldownLabels[cooldownAction],
+      });
+      return;
+    }
+
     msg.innerHTML = "";
-    submit.disabled = true;
+    submitBtn.disabled = true;
 
     try {
       const email = authCardBody.querySelector("#a-email").value.trim();
@@ -263,19 +619,39 @@ function renderAuthScreen() {
         const name = authCardBody.querySelector("#a-name").value.trim();
         const pass = authCardBody.querySelector("#a-pass").value;
         const confirm = authCardBody.querySelector("#a-confirm").value;
+        if (checkSignupStrength && !checkSignupStrength().ok) {
+          throw new Error("Please meet all 5 password requirements.");
+        }
         if (pass !== confirm) throw new Error("Passwords do not match.");
         await signUpWithEmail(email, pass, name);
         state.authNotice = "";
         state.authPrefill = { email: "", name: "" };
-        showToast("Account created! Verify your email to keep password & Google sign-in linked.");
+        showToast("Account created! Please check your email to verify your address.");
       } else {
         await sendPasswordReset(email);
-        msg.innerHTML = `<div class="callout" style="margin:0 0 14px;">Reset link sent to <strong>${escapeHtml(email)}</strong>. Check your inbox (and spam folder) to set your password.</div>`;
+        msg.innerHTML = `<div class="callout" style="margin:0 0 14px;">If an account exists for <strong>${escapeHtml(email)}</strong>, we've sent a one-time reset link. Check your inbox (and spam folder).</div>`;
+        startCooldownUI({
+          action: "reset",
+          boxEl: cooldownBox,
+          buttonEl: submitBtn,
+          idleLabel: idleSubmitLabel,
+          labelPrefix: cooldownLabels.reset,
+        });
       }
     } catch (err) {
       msg.innerHTML = `<div class="callout error" style="margin:0 0 14px;">${escapeHtml(err.message)}</div>`;
+      startCooldownUI({
+        action: cooldownAction,
+        boxEl: cooldownBox,
+        buttonEl: submitBtn,
+        idleLabel: idleSubmitLabel,
+        labelPrefix: cooldownLabels[cooldownAction],
+      });
     } finally {
-      submit.disabled = false;
+      if (!getCooldownState(cooldownAction).locked) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = idleSubmitLabel;
+      }
     }
   });
 }
@@ -289,42 +665,58 @@ function openSetPasswordModal() {
 
   body.innerHTML = `
     <p style="font-size:13px;color:var(--muted);margin:0 0 14px;line-height:1.55;">
-      Add a password for <strong>${escapeHtml(user.email)}</strong> so you can sign in with either Email &amp; Password or Google.
+      Add a strong password for <strong>${escapeHtml(user.email)}</strong> so you can sign in with either Email &amp; Password or Google.
     </p>
+    <div id="pw-cooldown-box" class="cooldown-box hidden"></div>
     <div id="pw-msg"></div>
     <form id="pw-link-form">
       <div class="field">
         <label for="pw-new">New password</label>
         <div class="pw-wrap">
-          <input id="pw-new" type="password" minlength="6" placeholder="At least 6 characters" autocomplete="new-password" required />
+          <input id="pw-new" type="password" placeholder="Create a strong password" autocomplete="new-password" required />
           <button type="button" class="pw-toggle" data-target="pw-new" aria-label="Show password">Show</button>
         </div>
       </div>
+      ${renderPasswordMeterHtml("mpw")}
       <div class="field">
         <label for="pw-confirm">Confirm password</label>
         <div class="pw-wrap">
-          <input id="pw-confirm" type="password" minlength="6" placeholder="Re-enter password" autocomplete="new-password" required />
+          <input id="pw-confirm" type="password" placeholder="Re-enter password" autocomplete="new-password" required />
           <button type="button" class="pw-toggle" data-target="pw-confirm" aria-label="Show password">Show</button>
         </div>
       </div>
+      <div id="mpw-match" class="pw-match hidden"></div>
       <button type="submit" class="btn btn-full" id="pw-submit">Save password</button>
     </form>
   `;
 
+  const passInput = body.querySelector("#pw-new");
+  const confirmInput = body.querySelector("#pw-confirm");
+  const submitBtn = body.querySelector("#pw-submit");
+  const cdBox = body.querySelector("#pw-cooldown-box");
+  const checkStrength = bindPasswordMeter(passInput, "mpw", body);
   wirePasswordToggles(body);
+  wireMatchIndicator(passInput, confirmInput, body.querySelector("#mpw-match"));
+  startCooldownUI({
+    action: "linkpw",
+    boxEl: cdBox,
+    buttonEl: submitBtn,
+    idleLabel: "Save password",
+    labelPrefix: "Please wait before trying again:",
+  });
+
   openModal("password-modal");
 
   body.querySelector("#pw-link-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const msg = body.querySelector("#pw-msg");
-    const btn = body.querySelector("#pw-submit");
+    if (getCooldownState("linkpw").locked) return;
     msg.innerHTML = "";
-    btn.disabled = true;
+    submitBtn.disabled = true;
     try {
-      const p1 = body.querySelector("#pw-new").value;
-      const p2 = body.querySelector("#pw-confirm").value;
-      if (p1 !== p2) throw new Error("Passwords do not match.");
-  const outcome = await linkPasswordToCurrentUser(p1);
+      if (!checkStrength().ok) throw new Error("Please meet all 5 password requirements.");
+      if (passInput.value !== confirmInput.value) throw new Error("Passwords do not match.");
+      const outcome = await linkPasswordToCurrentUser(passInput.value);
       closeModal("password-modal");
       if (outcome?.alreadyLinked) {
         showToast("Password is already set on this account.");
@@ -333,8 +725,18 @@ function openSetPasswordModal() {
       }
     } catch (err) {
       msg.innerHTML = `<div class="callout error" style="margin:0 0 14px;">${escapeHtml(err.message)}</div>`;
+      startCooldownUI({
+        action: "linkpw",
+        boxEl: cdBox,
+        buttonEl: submitBtn,
+        idleLabel: "Save password",
+        labelPrefix: "Please wait before trying again:",
+      });
     } finally {
-      btn.disabled = false;
+      if (!getCooldownState("linkpw").locked) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Save password";
+      }
     }
   });
 }
@@ -410,6 +812,7 @@ function navigate(route, presetInputs = null) {
 }
 
 function showAuthGate() {
+  if (state.actionFlow) return;
   state.workspaceActive = false;
   state.history = [];
   updateBadge();
@@ -422,6 +825,8 @@ function showAuthGate() {
 }
 
 async function showWorkspace(user) {
+  if (state.actionFlow) return;
+  stopCooldownTimer();
   bootLoader.classList.add("hidden");
   authScreen.classList.add("hidden");
   appShell.classList.remove("hidden");
@@ -462,23 +867,27 @@ async function boot() {
   });
 
   document.querySelectorAll("[data-close-modal]").forEach((el) => {
-    el.addEventListener("click", () => closeModal(el.dataset.closeModal));
+    el.addEventListener("click", () => {
+      stopCooldownTimer();
+      closeModal(el.dataset.closeModal);
+    });
   });
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      stopCooldownTimer();
       closeModal("password-modal");
       closeSidebar();
     }
   });
 
   window.addEventListener("hashchange", () => {
-    if (!getCurrentUser()) return;
+    if (!getCurrentUser() || state.actionFlow) return;
     const route = window.location.hash.replace(/^#/, "") || "overview";
     renderRoute(route);
   });
 
   onHistoryChange((rows) => {
-    if (!getCurrentUser()) return;
+    if (!getCurrentUser() || state.actionFlow) return;
     state.history = rows;
     updateBadge();
     if (state.route === "overview" || state.route === "history") {
@@ -487,6 +896,7 @@ async function boot() {
   });
 
   onAuthChange((user) => {
+    if (state.actionFlow) return;
     if (user) {
       showWorkspace(user);
     } else {
@@ -495,6 +905,17 @@ async function boot() {
   });
 
   preloadConversionOptions();
+
+  // Detect Firebase email action links (?mode=resetPassword|verifyEmail|recoverEmail&oobCode=...)
+  const params = new URLSearchParams(window.location.search);
+  const mode = params.get("mode");
+  const oobCode = params.get("oobCode");
+  if (oobCode && (mode === "resetPassword" || mode === "verifyEmail" || mode === "recoverEmail")) {
+    state.actionFlow = { mode, oobCode };
+    await renderActionScreen(state.actionFlow);
+    return;
+  }
+
   try {
     await initAuth();
   } catch {

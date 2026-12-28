@@ -1701,6 +1701,206 @@ tbody tr:hover td {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
+/* ── Cooldown Timer Banner ─────────────────────────────────────────────── */
+
+.cooldown-box {
+  background: rgba(240, 184, 76, 0.1);
+  border: 1px solid rgba(240, 184, 76, 0.35);
+  border-radius: 12px;
+  padding: 11px 14px;
+  margin-bottom: 14px;
+  animation: fadeSlide 0.2s ease-out;
+}
+
+.cooldown-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  color: #fde3a7;
+}
+
+.cooldown-time {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--warn);
+  font-variant-numeric: tabular-nums;
+}
+
+.cooldown-track {
+  margin-top: 8px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(240, 184, 76, 0.16);
+  overflow: hidden;
+}
+
+.cooldown-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--warn), #f59e0b);
+  transition: width 0.3s linear;
+}
+
+/* ── Password Strength Meter & Checklist ───────────────────────────────── */
+
+.pw-meter {
+  margin: -4px 0 14px;
+  padding: 11px 12px;
+  border-radius: 11px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.pw-meter-bar {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.pw-seg {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--surface3);
+  transition: background 0.2s ease;
+}
+
+.pw-meter[data-level="weak"] .pw-seg.on { background: var(--danger); }
+.pw-meter[data-level="fair"] .pw-seg.on { background: var(--warn); }
+.pw-meter[data-level="good"] .pw-seg.on { background: var(--info); }
+.pw-meter[data-level="strong"] .pw-seg.on { background: var(--accent); }
+
+.pw-meter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  margin-bottom: 7px;
+}
+
+.pw-meter-title {
+  color: var(--dim);
+  font-weight: 600;
+}
+
+.pw-meter-label {
+  font-weight: 800;
+  color: var(--muted);
+}
+
+.pw-meter[data-level="weak"] .pw-meter-label { color: var(--danger); }
+.pw-meter[data-level="fair"] .pw-meter-label { color: var(--warn); }
+.pw-meter[data-level="good"] .pw-meter-label { color: var(--info); }
+.pw-meter[data-level="strong"] .pw-meter-label { color: var(--accent); }
+
+.pw-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 10px;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.pw-checks li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pw-checks li::before {
+  content: "○";
+  font-size: 10px;
+  color: var(--dim);
+}
+
+.pw-checks li.met {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.pw-checks li.met::before {
+  content: "✓";
+  color: var(--accent);
+  font-weight: 800;
+}
+
+.pw-match {
+  font-size: 11.5px;
+  margin: -8px 0 12px;
+  font-weight: 600;
+}
+
+.pw-match.ok { color: var(--accent); }
+.pw-match.err { color: var(--danger); }
+
+/* ── Action-Link Status Card (Reset / Verify / Recover) ────────────────── */
+
+.action-hero {
+  width: 52px;
+  height: 52px;
+  border-radius: 15px;
+  display: grid;
+  place-items: center;
+  font-size: 24px;
+  margin-bottom: 16px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(57, 198, 160, 0.35);
+}
+
+.action-hero.err {
+  background: var(--danger-soft);
+  border-color: rgba(240, 109, 109, 0.4);
+}
+
+.action-hero.info {
+  background: var(--info-soft);
+  border-color: rgba(92, 168, 245, 0.4);
+}
+
+.email-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--surface2);
+  border: 1px solid var(--line-strong);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 700;
+  margin-bottom: 16px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.security-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--dim);
+  line-height: 1.5;
+}
+
+@media (max-width: 480px) {
+  .pw-checks {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 860px) {
   .auth-shell {
     grid-template-columns: 1fr;

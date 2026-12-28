@@ -1,6 +1,6 @@
 /**
- * Calculation client with automatic fallback to local validated math
- * and automatic retry cooldown if the remote server is waking up.
+ * Calculation client with automatic fallback to local validated math,
+ * 429 rate-limit backoff handling, and cold-start retry cooldown.
  */
 
 import {
@@ -38,6 +38,9 @@ export async function preloadConversionOptions() {
     if (res.ok) {
       conversionOptions = await res.json();
       retryAfter = 0;
+    } else if (res.status === 429) {
+      const waitSec = parseInt(res.headers.get("Retry-After") || "60", 10);
+      retryAfter = Date.now() + Math.max(5, waitSec) * 1000;
     }
   } catch {
     conversionOptions = CONVERSIONS;
@@ -75,6 +78,11 @@ export async function runCalculation(route, payload) {
       if (res.ok) {
         retryAfter = 0;
         return await res.json();
+      }
+      if (res.status === 429) {
+        const waitSec = parseInt(res.headers.get("Retry-After") || "60", 10);
+        retryAfter = Date.now() + Math.max(5, waitSec) * 1000;
+        return runLocal(route, payload);
       }
       if (res.status === 422) {
         const body = await res.json().catch(() => ({}));

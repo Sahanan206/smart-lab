@@ -2,13 +2,13 @@
 
 FastAPI calculation service for SmartLab Pro.
 
-## Files
+## Security & Reliability
 
-- `main.py` — FastAPI REST endpoints, strict CORS default (`https://sahanan206.github.io`), security response headers, and OpenAPI docs disabled unless `SMARTLAB_ENABLE_DOCS=true`
-- `calculations.py` — Validated scientific calculation engine
-- `database.rules.json` — Firebase Realtime Database Security Rules (strict per-user isolation: only `auth.uid === $uid` can read/write/delete, validates encrypted `AES-GCM-256` payload shape)
-- `requirements.txt` — Python dependencies
-- `.env.example` — Environment variable template
+- **Rate limiting:** Thread-safe, memory-bounded per-IP sliding-window limiter (`60` req/min on `/api/v1/*`, `120` req/min on `/health`). Excess requests return `429 Too Many Requests` with `Retry-After` and `X-RateLimit-*` headers.
+- **Payload size guard:** Rejects requests larger than `32 KB` (`413 Payload Too Large`).
+- **CORS:** Defaults to `https://sahanan206.github.io` and wraps even `429`/`413` responses so browsers handle errors cleanly.
+- **Security headers:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Cache-Control: no-store` on `/api/*`.
+- **Docs disabled in production:** `/docs`, `/redoc`, and `/openapi.json` return `404` unless `SMARTLAB_ENABLE_DOCS=true`.
 
 ## Environment Variables
 
@@ -16,6 +16,9 @@ FastAPI calculation service for SmartLab Pro.
 |---|---|---|
 | `SMARTLAB_CORS_ORIGINS` | `https://sahanan206.github.io` | Comma-separated allowed browser origins |
 | `SMARTLAB_ENABLE_DOCS` | `false` | Set `true` locally to expose `/docs`, `/redoc`, `/openapi.json` |
+| `SMARTLAB_RATE_LIMIT_PER_MIN` | `60` | API requests allowed per IP per minute |
+| `SMARTLAB_HEALTH_LIMIT_PER_MIN` | `120` | Health/root requests allowed per IP per minute |
+| `SMARTLAB_MAX_BODY_BYTES` | `32768` | Maximum allowed request body size |
 
 ## Endpoints
 
