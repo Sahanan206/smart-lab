@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SmartLab Pro — Biotechnology Digital Laboratory</title>
   <meta name="description" content="Dynamic biotechnology laboratory workspace for buffer preparation, unit conversion, culture media planning, and microbial logistic growth simulation." />
-  <meta name="smartlab-build" content="production-v1" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -153,7 +153,7 @@
         </div>
         <div class="field">
           <label for="cfg-supa-key">Supabase Anon / Publishable Key (optional)</label>
-          <input id="cfg-supa-key" type="password" placeholder="eyJ... or sb_publishable_..." />
+          <input id="cfg-supa-key" type="password" placeholder="Your Supabase anon / publishable key" />
           <div class="field-hint">Only use your public anon key. Without Supabase, history is saved dynamically in your browser.</div>
         </div>
       </div>
@@ -185,8 +185,8 @@
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
   <!-- Libraries (loaded from CDN with graceful handling) -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.47.10/dist/umd/supabase.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" crossorigin="anonymous" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.47.10/dist/umd/supabase.min.js" crossorigin="anonymous" defer></script>
   <script src="config.js"></script>
   <script type="module" src="js/app.js"></script>
 </body>

@@ -1,99 +1,71 @@
-# SmartLab Pro — Web Application
+# SmartLab Pro
 
-Clean, separated **Frontend** + **Backend** biotechnology digital laboratory extracted from `pdd-app` — website only, dynamic, and ready for **GitHub Pages**.
+Clean, separated **Frontend** and **Backend** biotechnology digital laboratory — website only, no extra scripts, no exposed internal files, and wired for automatic deployment on push.
+
+## Live URLs
+
+- **Frontend (GitHub Pages):** https://sahanan206.github.io/smart-lab/
+- **Backend API (Render):** https://smart-lab-v9i9.onrender.com (`/health`)
 
 ## Repository Structure
 
 ```text
 smart-lab/
-├── .github/
-│   └── workflows/
-│       └── deploy-pages.yml      # Auto-deploys frontend/ to GitHub Pages
-├── backend/                      # FastAPI REST API + Supabase schema
+├── .github/workflows/
+│   └── deploy-pages.yml      # Verifies frontend & backend, then deploys frontend/ to GitHub Pages
+├── backend/                  # FastAPI calculation API (deployed on Render from main)
 │   ├── __init__.py
-│   ├── calculations.py           # Validated scientific calculation engine
-│   ├── main.py                   # FastAPI server with CORS & /api/v1 routes
-│   ├── requirements.txt          # Backend Python dependencies
-│   ├── supabase_schema.sql       # Owner-scoped RLS schema for cloud history
-│   ├── .env.example              # Environment variable template
-│   └── README.md                 # Local run & cloud hosting guide
-├── frontend/                     # Dynamic SPA hosted on GitHub Pages
-│   ├── index.html                # Responsive dark SmartLab Pro shell
-│   ├── config.js                 # Optional global API / Supabase defaults
-│   ├── .nojekyll                 # Clean GitHub Pages serving
-│   ├── assets/
-│   │   └── favicon.svg
-│   ├── css/
-│   │   └── styles.css            # SmartLab Pro design system
+│   ├── calculations.py       # Validated scientific calculation engine
+│   ├── main.py               # FastAPI server with strict CORS, security headers, disabled /docs in prod
+│   ├── requirements.txt      # Python dependencies
+│   ├── supabase_schema.sql   # Optional owner-scoped RLS schema for Supabase history
+│   ├── .env.example          # Environment variable template
+│   └── README.md             # Backend run & Render deployment notes
+├── frontend/                 # Public static SPA (only web assets — deployed to GitHub Pages)
+│   ├── .nojekyll
+│   ├── index.html
+│   ├── config.js             # Points to https://smart-lab-v9i9.onrender.com (no secrets)
+│   ├── assets/favicon.svg
+│   ├── css/styles.css
 │   └── js/
-│       ├── app.js                # Router, modals, live status & history controller
-│       ├── api.js                # Live FastAPI client with graceful local fallback
-│       ├── auth.js               # Supabase Auth + RLS history / localStorage fallback
-│       ├── calculations.js       # Exact validated JS mirror of backend math
-│       ├── charts.js             # Interactive Chart.js growth plots
-│       ├── utils.js              # CSV/JSON exports, escaping, formatting, toasts
+│       ├── app.js
+│       ├── api.js
+│       ├── auth.js
+│       ├── calculations.js
+│       ├── charts.js
+│       ├── utils.js
 │       └── modules/
-│           ├── overview.js       # Dynamic dashboard & recent activity
-│           ├── buffer.js         # Henderson–Hasselbalch buffer calculator
-│           ├── converter.js      # Live unit converter with swap & reference table
-│           ├── media.js          # Culture media preparation & batch records
-│           ├── growth.js         # Logistic microbial growth simulator
-│           └── history.js        # Search/filter, reload, delete & export history
-├── run_local.ps1                 # Start backend + frontend locally (PowerShell)
-├── stop_local.ps1                # Stop local servers
+│           ├── overview.js
+│           ├── buffer.js
+│           ├── converter.js
+│           ├── media.js
+│           ├── growth.js
+│           └── history.js
 ├── .gitignore
 └── README.md
 ```
 
-## Features
+## Automatic Deployment
 
-- **Dynamic Overview Dashboard** — Live saved-calculation count, backend engine status badge, quick module cards, and recent activity feed.
-- **Buffer Preparation** — Henderson–Hasselbalch calculator with lab buffer presets (Phosphate, Tris-HCl, Acetate, HEPES, MES), molar-ratio visual bar, full table, and CSV export.
-- **Scientific Unit Converter** — Instant conversion across Mass, Volume, Length, Amount, and Concentration with swap button and live category reference table.
-- **Media Preparation** — LB Broth, Nutrient Broth, Nutrient Agar, and custom formulations with session batch records, notes, and CSV export.
-- **Microbial Growth Simulator** — Interactive Chart.js logistic OD600 curve, Linear/Log scale toggle, doubling time (`t_d`), 90% carrying capacity marker, full scrollable data table, and CSV export.
-- **History & Cloud Sync** — Works immediately with browser `localStorage` history (reload, filter, delete, export CSV/JSON). Connect **Supabase** in Settings for user accounts & cross-device owner-scoped RLS sync.
-- **Backend API Integration** — Connect your hosted **FastAPI** server in **Settings** (or `frontend/config.js`) to run calculations live against `/api/v1/...`. If unconfigured or offline, SmartLab switches transparently to its validated local JS engine.
+- **Frontend → GitHub Pages:** On every push to `main`, `.github/workflows/deploy-pages.yml` checks that only public web assets exist in `frontend/`, verifies JS syntax and calculation parity, verifies Python backend syntax and calculations, and deploys `frontend/` directly to GitHub Pages.
+  - One-time GitHub setting required: **Settings → Pages → Build and deployment → Source → `GitHub Actions`**.
+- **Backend → Render:** Render auto-deploys `backend/` from `main` using `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`.
+  - Default CORS allows only `https://sahanan206.github.io`.
+  - Interactive OpenAPI docs (`/docs`, `/redoc`, `/openapi.json`) are disabled by default in production (`SMARTLAB_ENABLE_DOCS=false`).
 
-## Live URLs
-
-- **Frontend (GitHub Pages):** `https://sahanan206.github.io/smart-lab/`
-- **Backend API (Render):** `https://smart-lab-v9i9.onrender.com` ([`/health`](https://smart-lab-v9i9.onrender.com/health) · [`/docs`](https://smart-lab-v9i9.onrender.com/docs))
-
-## Host on GitHub Pages
-
-- **`main` branch** holds the organized source (`frontend/` + `backend/`). Render deploys the FastAPI backend from `main`.
-- **`production` branch** holds the contents of `frontend/` directly at the repository root (with `.nojekyll`) for GitHub Pages branch deployment (`Deploy from a branch` → `production` / `/(root)`).
-
-To publish future frontend changes from `main` to `production`:
+## Run Locally
 
 ```powershell
-git checkout main
-git subtree split --prefix=frontend -b temp-production
-git push origin temp-production:production --force
-git branch -D temp-production
-```
-
-Live URL: **`https://sahanan206.github.io/smart-lab/`**
-
-## Run Locally (Frontend + Backend)
-
-```powershell
-# Optional: create venv and install backend dependencies
+# Backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r backend/requirements.txt
+$env:SMARTLAB_CORS_ORIGINS="http://127.0.0.1:8080"
+$env:SMARTLAB_ENABLE_DOCS="true"
+uvicorn backend.main:app --host 127.0.0.1 --port 8001 --reload
 
-# Launch frontend (http://127.0.0.1:8080) and FastAPI (http://127.0.0.1:8001)
-.\run_local.ps1
-```
-
-Open `http://127.0.0.1:8080`, click **Settings** (gear icon), enter `http://127.0.0.1:8001`, click **Test API connection**, then **Save & reconnect**.
-
-Stop local servers anytime:
-
-```powershell
-.\stop_local.ps1
+# Frontend (in another terminal)
+python -m http.server 8080 --bind 127.0.0.1 --directory frontend
 ```
 
 ## Disclaimer

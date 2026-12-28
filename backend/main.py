@@ -1,4 +1,4 @@
-"""SmartLab JSON API for the dynamic GitHub Pages frontend and local clients."""
+"""SmartLab JSON API for the dynamic GitHub Pages frontend."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import os
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -20,20 +20,38 @@ from backend.calculations import (
 
 load_dotenv()
 
+enable_docs = os.getenv("SMARTLAB_ENABLE_DOCS", "false").strip().lower() in {"1", "true", "yes"}
+
 app = FastAPI(
     title="SmartLab API",
     version="1.0.0",
     description="Educational biotechnology calculation service for SmartLab Pro.",
+    docs_url="/docs" if enable_docs else None,
+    redoc_url="/redoc" if enable_docs else None,
+    openapi_url="/openapi.json" if enable_docs else None,
 )
 
-raw_origins = os.getenv("SMARTLAB_CORS_ORIGINS", "*").strip()
-allowed_origins = [origin.strip() for origin in raw_origins.split(",") if origin.strip()]
+default_origins = "https://sahanan206.github.io"
+raw_origins = os.getenv("SMARTLAB_CORS_ORIGINS", default_origins).strip() or default_origins
+allowed_origins = [origin.strip().rstrip("/") for origin in raw_origins.split(",") if origin.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization"],
+    allow_credentials=False,
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next) -> Response:
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 
 
 def _to_dict(model: BaseModel) -> dict[str, Any]:
@@ -50,8 +68,8 @@ class BufferRequest(BaseModel):
 
 
 class ConversionRequest(BaseModel):
-    category: str
-    conversion: str
+    category: str = Field(min_length=1, max_length=64)
+    conversion: str = Field(min_length=1, max_length=64)
     value: float
 
 
@@ -71,13 +89,15 @@ class GrowthRequest(BaseModel):
 
 @app.get("/")
 def root() -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "service": "SmartLab API",
         "version": "1.0.0",
         "status": "ok",
         "health": "/health",
-        "docs": "/docs",
     }
+    if enable_docs:
+        payload["docs"] = "/docs"
+    return payload
 
 
 @app.get("/health")
