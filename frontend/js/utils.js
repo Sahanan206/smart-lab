@@ -32,6 +32,15 @@ export function buildCsv(headers, rows) {
 }
 
 export function downloadFile(filename, content, mimeType = "text/plain;charset=utf-8;") {
+  // Use native Android bridge when running inside the SmartLab Android app
+  if (typeof window.SmartLabNative?.saveFile === "function") {
+    try {
+      window.SmartLabNative.saveFile(String(filename), String(content), String(mimeType));
+      return;
+    } catch {
+      // fall through to browser download
+    }
+  }
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");

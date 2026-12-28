@@ -3,6 +3,8 @@
  * - Strictly requires sign-in before accessing the workspace.
  * - New users must register with Email & Password first.
  * - Existing accounts can sign in with either Email & Password or Google.
+ * - Persists hasPassword accurately across sessions & reloads so "Set password"
+ *   never shows erroneously once a password exists.
  * - Client-side AES-GCM-256 encryption per record + strict auth.uid isolation.
  */
 
@@ -41,7 +43,7 @@ export function onHistoryChange(cb) {
   return () => historyListeners.delete(cb);
 }
 
-function toUserSummary(user) {
+function toUserSummary(user, profileHasPassword = false) {
   if (!user) return null;
   const providers = Array.isArray(user.providerData)
     ? user.providerData.map((p) => p.providerId).filter(Boolean)
@@ -51,7 +53,7 @@ function toUserSummary(user) {
     email: user.email || "",
     displayName: user.displayName || "",
     emailVerified: Boolean(user.emailVerified),
-    hasPassword: providers.includes("password"),
+    hasPassword: Boolean(profileHasPassword || providers.includes("password")),
     hasGoogle: providers.includes("google.com"),
   };
 }
@@ -117,6 +119,19 @@ function detachLiveListener() {
   }
 }
 
+async function readEncryptedProfile(uid) {
+  if (!fb || !uid) return null;
+  try {
+    const snap = await fb.dbMod.get(fb.dbMod.ref(fb.db, `users/${uid}/profile`));
+    if (!snap.exists()) return null;
+    const raw = snap.val();
+    const { secret, salt } = getUserCryptoContext(uid);
+    return await decryptPayload(raw, secret, salt);
+  } catch {
+    return null;
+  }
+}
+
 async function hasExistingProfile(uid) {
   if (!fb || !uid) return false;
   try {
@@ -127,16 +142,23 @@ async function hasExistingProfile(uid) {
   }
 }
 
-async function saveEncryptedProfile(user) {
+async function saveEncryptedProfile(user, forceHasPassword = false) {
   if (!fb || !user) return;
   try {
+    const providers = (user.providerData || []).map((p) => p.providerId);
+    const existing = await readEncryptedProfile(user.uid);
+    const hasPassword = Boolean(
+      forceHasPassword || existing?.hasPassword || providers.includes("password"),
+    );
+
     const { secret, salt } = getUserCryptoContext(user.uid);
     const now = new Date().toISOString();
     const env = await encryptPayload(
       {
-        email: user.email || "",
-        displayName: user.displayName || "",
-        providers: (user.providerData || []).map((p) => p.providerId),
+        email: user.email || existing?.email || "",
+        displayName: user.displayName || existing?.displayName || "",
+        providers: Array.from(new Set([...(existing?.providers || []), ...providers])),
+        hasPassword,
         lastSeenAt: now,
       },
       secret,
@@ -147,8 +169,9 @@ async function saveEncryptedProfile(user) {
       ct: env.ct,
       updated_at: now,
     });
+    return hasPassword;
   } catch {
-    // Non-blocking profile update
+    return Boolean(forceHasPassword);
   }
 }
 
@@ -203,10 +226,25 @@ function attachLiveListener(uid) {
   );
 }
 
-function activateUser(user) {
-  currentUser = toUserSummary(user);
-  saveEncryptedProfile(user);
-  attachLiveListener(user.uid);
+async function activateUser(user, forceHasPassword = false) {
+  // Always reload user from Firebase so providerData reflects linked passwords.
+  try {
+    await user.reload();
+  } catch {
+    // Offline fallback uses cached user object
+  }
+  const freshUser = fb?.auth?.currentUser || user;
+
+  // Check both live providerData AND saved encrypted profile flag.
+  const existingProfile = await readEncryptedProfile(freshUser.uid);
+  const providers = (freshUser.providerData || []).map((p) => p.providerId);
+  const hasPassword = Boolean(
+    forceHasPassword || existingProfile?.hasPassword || providers.includes("password"),
+  );
+
+  currentUser = toUserSummary(freshUser, hasPassword);
+  saveEncryptedProfile(freshUser, hasPassword);
+  attachLiveListener(freshUser.uid);
   notifyAuth();
 }
 
@@ -230,14 +268,15 @@ export async function initAuth() {
           resolve(null);
         }
       }, 6000);
-      ctx.authMod.onAuthStateChanged(ctx.auth, (user) => {
+
+      ctx.authMod.onAuthStateChanged(ctx.auth, async (user) => {
         clearTimeout(timer);
         if (verifyingGoogleUser) {
           return;
         }
         detachLiveListener();
         if (user) {
-          activateUser(user);
+          await activateUser(user, false);
         } else {
           currentUser = null;
           notifyHistory([]);
@@ -269,9 +308,12 @@ function formatAuthError(err) {
     case "auth/invalid-email":
       return "Please enter a valid email address.";
     case "auth/popup-closed-by-user":
+    case "auth/cancelled-popup-request":
       return "Sign-in window was closed.";
     case "auth/popup-blocked":
       return "Pop-up was blocked by your browser. Please allow pop-ups or use email sign-in.";
+    case "auth/disallowed-useragent":
+      return "Google sign-in is blocked inside embedded apps. Please sign in with your Email & Password here.";
     case "auth/account-exists-with-different-credential":
       return "This email is registered with another sign-in method. Please sign in with your password first.";
     case "auth/provider-already-linked":
@@ -289,11 +331,18 @@ function formatAuthError(err) {
   }
 }
 
-/**
- * Allows Google Sign-In ONLY when an account already exists.
- * Brand-new users are asked to register manually with Email & Password first.
- */
+export function isEmbeddedAndroidWebView() {
+  const ua = navigator.userAgent || "";
+  return /SmartLabAndroid/i.test(ua) || (/Android/i.test(ua) && /;\s*wv\)/i.test(ua));
+}
+
 export async function signInWithGoogle() {
+  if (isEmbeddedAndroidWebView()) {
+    throw new Error(
+      "Google sign-in isn't supported inside the Android app window. Please sign in with your Email & Password here (use Forgot password on the web once if you haven't set one yet).",
+    );
+  }
+
   const ctx = await ensureFirebase();
   if (!ctx) throw new Error("Sign-in is unavailable right now.");
 
@@ -305,7 +354,6 @@ export async function signInWithGoogle() {
     const info = ctx.authMod.getAdditionalUserInfo(cred);
     const isNew = Boolean(info?.isNewUser);
 
-    // Reject brand-new Google-only signups so manual email+password registration happens first.
     if (isNew) {
       const profileExists = await hasExistingProfile(cred.user.uid);
       if (!profileExists) {
@@ -316,7 +364,7 @@ export async function signInWithGoogle() {
         try {
           await ctx.authMod.deleteUser(cred.user);
         } catch {
-          // If deletion fails, still sign out cleanly.
+          // ignore
         }
         try {
           await ctx.authMod.signOut(ctx.auth);
@@ -327,7 +375,7 @@ export async function signInWithGoogle() {
       }
     }
 
-    activateUser(cred.user);
+    await activateUser(cred.user, false);
     return { blocked: false };
   } catch (err) {
     throw new Error(formatAuthError(err));
@@ -341,7 +389,8 @@ export async function signInWithEmail(email, password) {
   if (!ctx) throw new Error("Sign-in is unavailable right now.");
   try {
     const cred = await ctx.authMod.signInWithEmailAndPassword(ctx.auth, email.trim(), password);
-    activateUser(cred.user);
+    // Logging in with Email+Password proves a password exists — persist hasPassword = true.
+    await activateUser(cred.user, true);
   } catch (err) {
     throw new Error(formatAuthError(err));
   }
@@ -355,21 +404,17 @@ export async function signUpWithEmail(email, password, fullName) {
     if (fullName?.trim() && cred.user) {
       await ctx.authMod.updateProfile(cred.user, { displayName: fullName.trim() });
     }
-    // Send verification email so password stays linked if the user later uses Google sign-in.
     try {
       await ctx.authMod.sendEmailVerification(cred.user);
     } catch {
       // Non-blocking
     }
-    activateUser(cred.user);
+    await activateUser(cred.user, true);
   } catch (err) {
     throw new Error(formatAuthError(err));
   }
 }
 
-/**
- * Links an Email + Password credential directly to the currently signed-in Google account.
- */
 export async function linkPasswordToCurrentUser(newPassword) {
   if (!fb || !fb.auth.currentUser) {
     throw new Error("Please sign in first.");
@@ -382,10 +427,18 @@ export async function linkPasswordToCurrentUser(newPassword) {
     const credential = fb.authMod.EmailAuthProvider.credential(user.email, newPassword);
     await fb.authMod.linkWithCredential(user, credential);
     await user.reload();
-    currentUser = toUserSummary(fb.auth.currentUser);
-    await saveEncryptedProfile(fb.auth.currentUser);
+    currentUser = toUserSummary(fb.auth.currentUser, true);
+    await saveEncryptedProfile(fb.auth.currentUser, true);
     notifyAuth();
+    return { alreadyLinked: false };
   } catch (err) {
+    // If Firebase reports a password is already linked, sync the profile flag & hide the button!
+    if (err?.code === "auth/provider-already-linked" || err?.code === "auth/email-already-in-use") {
+      currentUser = toUserSummary(user, true);
+      await saveEncryptedProfile(user, true);
+      notifyAuth();
+      return { alreadyLinked: true };
+    }
     throw new Error(formatAuthError(err));
   }
 }

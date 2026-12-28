@@ -1,0 +1,15 @@
+# Top-level Gradle files
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+.kotlin/
+captures/
+*.iml
+*.jks
+*.keystore
+*.p12
+*.pfx
+release.properties
+signing.properties

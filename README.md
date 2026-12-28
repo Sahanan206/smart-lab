@@ -21,6 +21,12 @@ smart-lab/
 │   ├── database.rules.json   # Firebase Realtime Database Rules (strict per-user isolation)
 │   ├── .env.example          # Environment variable template
 │   └── README.md             # Backend run & Render deployment notes
+├── mobile/                   # Android Studio app (synced with live web, backend, and Firebase)
+│   ├── app/src/main/         # MainActivity, layouts, adaptive icon, FileProvider
+│   ├── gradle/               # Version catalog & Gradle wrapper
+│   ├── build.gradle.kts
+│   ├── settings.gradle.kts
+│   └── README.md
 ├── frontend/                 # Public static SPA (only web assets — deployed to GitHub Pages)
 │   ├── .nojekyll
 │   ├── index.html

@@ -107,6 +107,11 @@ export function renderBuffer(container, ctx, presetInputs = null) {
 
   async function calculate(shouldSave = false) {
     const inputs = readInputs();
+    if (Object.values(inputs).some((v) => !Number.isFinite(v))) {
+      latest = null;
+      out.innerHTML = `<div class="callout error"><strong>Validation error:</strong> Please enter valid numeric values in all fields.</div>`;
+      return;
+    }
     submitBtn.disabled = true;
     submitBtn.textContent = "Calculating…";
     try {

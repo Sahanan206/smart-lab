@@ -233,6 +233,7 @@ function renderAuthScreen() {
           "No account found for this email yet. Create your account with a password first — after that, you can sign in with Google anytime.";
         renderAuthScreen();
       } else {
+        state.authPrefill = { email: "", name: "" };
         showToast("Signed in successfully.");
       }
     } catch (err) {
@@ -256,6 +257,7 @@ function renderAuthScreen() {
       if (mode === "signin") {
         await signInWithEmail(email, authCardBody.querySelector("#a-pass").value);
         state.authNotice = "";
+        state.authPrefill = { email: "", name: "" };
         showToast("Signed in successfully.");
       } else if (mode === "signup") {
         const name = authCardBody.querySelector("#a-name").value.trim();
@@ -322,9 +324,13 @@ function openSetPasswordModal() {
       const p1 = body.querySelector("#pw-new").value;
       const p2 = body.querySelector("#pw-confirm").value;
       if (p1 !== p2) throw new Error("Passwords do not match.");
-      await linkPasswordToCurrentUser(p1);
+  const outcome = await linkPasswordToCurrentUser(p1);
       closeModal("password-modal");
-      showToast("Password linked! You can now sign in with Email & Password or Google.");
+      if (outcome?.alreadyLinked) {
+        showToast("Password is already set on this account.");
+      } else {
+        showToast("Password linked! You can now sign in with Email & Password or Google.");
+      }
     } catch (err) {
       msg.innerHTML = `<div class="callout error" style="margin:0 0 14px;">${escapeHtml(err.message)}</div>`;
     } finally {
@@ -439,7 +445,15 @@ async function boot() {
   document.getElementById("sidebar-close").addEventListener("click", closeSidebar);
   backdrop.addEventListener("click", closeSidebar);
 
-  document.getElementById("set-password-btn").addEventListener("click", openSetPasswordModal);
+  document.getElementById("set-password-btn").addEventListener("click", () => {
+    const user = getCurrentUser();
+    if (user?.hasPassword) {
+      updateAccountCard(user);
+      showToast("Password is already set on this account.");
+      return;
+    }
+    openSetPasswordModal();
+  });
   document.getElementById("signout-btn").addEventListener("click", async () => {
     await signOutUser();
     state.authMode = "signin";
