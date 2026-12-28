@@ -1,0 +1,31 @@
+# Python / virtual environments
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Secrets & environment
+.env
+.env.*
+!.env.example
+secrets.json
+*.secret.*
+
+# Runtime logs & PID files
+.logs/
+*.log
+*.pid
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Node (if used later)
+node_modules/

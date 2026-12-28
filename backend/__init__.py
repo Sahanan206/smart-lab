@@ -1,0 +1,1 @@
+"""SmartLab FastAPI backend package."""
