@@ -76,6 +76,10 @@ jobs:
     runs-on: ubuntu-latest
     needs: build_apk
     timeout-minutes: 25
+    env:
+      ANDROID_USER_HOME: ${{ runner.temp }}/.android
+      ANDROID_AVD_HOME: ${{ runner.temp }}/.android/avd
+      ANDROID_SDK_HOME: ${{ runner.temp }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -95,7 +99,7 @@ jobs:
       - name: Install Linux emulator runtime libraries
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libpulse0 libgl1 libstdc++6
+          sudo apt-get install -y -qq libpulse0 libgl1 libstdc++6 libnss3 libxkbcommon-x11-0
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
@@ -105,6 +109,7 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          mkdir -p "$ANDROID_AVD_HOME"
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager "platform-tools" \
                      "emulator" \
@@ -127,21 +132,43 @@ jobs:
       - name: Create & start Android Emulator
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          mkdir -p "$HOME/.android/avd" "Test Results/Android/Logs"
-          echo "no" | avdmanager create avd \
+          mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME" "Test Results/Android/Logs"
+
+          echo "=== AVD Paths ==="
+          echo "ANDROID_USER_HOME=$ANDROID_USER_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME"
+          echo "ANDROID_SDK_HOME=$ANDROID_SDK_HOME"
+
+          echo "no" | avdmanager --verbose create avd \
             --name "smartlab_avd" \
             --package "system-images;android-${{ env.ANDROID_API }};${{ env.ANDROID_TARGET }};${{ env.ANDROID_ARCH }}" \
             --device "pixel_4" \
+            --path "$ANDROID_AVD_HOME/smartlab_avd.avd" \
             --force || \
-          echo "no" | avdmanager create avd \
+          echo "no" | avdmanager --verbose create avd \
             --name "smartlab_avd" \
             --package "system-images;android-${{ env.ANDROID_API }};${{ env.ANDROID_TARGET }};${{ env.ANDROID_ARCH }}" \
+            --path "$ANDROID_AVD_HOME/smartlab_avd.avd" \
             --force
 
-          CFG="$HOME/.android/avd/smartlab_avd.avd/config.ini"
+          echo "=== AVD Files ==="
+          ls -la "$ANDROID_AVD_HOME"
+          "$SDK_ROOT/emulator/emulator" -list-avds
+          if ! "$SDK_ROOT/emulator/emulator" -list-avds | grep -qx "smartlab_avd"; then
+            echo "::error::AVD smartlab_avd not found in $ANDROID_AVD_HOME"
+            exit 1
+          fi
+
+          CFG="$ANDROID_AVD_HOME/smartlab_avd.avd/config.ini"
           if [ -f "$CFG" ]; then
             echo "hw.gpu.enabled=yes" >> "$CFG"
             echo "hw.gpu.mode=swiftshader_indirect" >> "$CFG"
+          fi
+
+          ACCEL_FLAG=""
+          if [ ! -w /dev/kvm ]; then
+            ACCEL_FLAG="-accel off"
+            echo "KVM not writable; passing -accel off"
           fi
 
           adb kill-server || true
@@ -153,6 +180,8 @@ jobs:
             -no-audio \
             -no-snapshot \
             -no-boot-anim \
+            -memory 2048 \
+            $ACCEL_FLAG \
             -gpu swiftshader_indirect \
             -feature -Vulkan \
             -camera-back none \
@@ -171,9 +200,9 @@ jobs:
           fi
 
       - name: Stage 7 - Wait for emulator boot
-        timeout-minutes: 5
+        timeout-minutes: 7
         run: |
-          for i in $(seq 1 48); do
+          for i in $(seq 1 72); do
             if [ -n "${EMU_PID:-}" ] && ! kill -0 "$EMU_PID" 2>/dev/null; then
               echo "ERROR: Emulator process died during boot!"
               cat "Test Results/Android/Logs/emulator.log" || true

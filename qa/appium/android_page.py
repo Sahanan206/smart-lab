@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from appium.webdriver.common.appiumby import AppiumBy
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
 
 
 class SmartLabAndroidPage:
@@ -13,11 +15,25 @@ class SmartLabAndroidPage:
     ERROR_VIEW = (AppiumBy.ID, "com.sahana.smartlab:id/error_view")
     RETRY_BUTTON = (AppiumBy.ID, "com.sahana.smartlab:id/retry_button")
 
-    def __init__(self, driver) -> None:
+    def __init__(self, driver, timeout: int = 25) -> None:
         self.driver = driver
+        self.wait = WebDriverWait(driver, timeout)
+
+    def wait_until_loaded(self) -> bool:
+        try:
+            self.wait.until(EC.presence_of_element_located(self.WEBVIEW))
+            return True
+        except Exception:
+            return False
 
     def is_loaded(self) -> bool:
         return len(self.driver.find_elements(*self.WEBVIEW)) > 0
+
+    def has_root_and_swipe(self) -> bool:
+        return (
+            len(self.driver.find_elements(*self.ROOT_CONTAINER)) > 0
+            and len(self.driver.find_elements(*self.SWIPE_REFRESH)) > 0
+        )
 
     def switch_to_webview(self) -> bool:
         contexts = self.driver.contexts or []
