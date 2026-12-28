@@ -118,7 +118,6 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           sudo chmod 666 /dev/kvm 2>/dev/null || true
           ls -la /dev/kvm || echo "KVM unavailable"
-          egrep -c '(vmx|svm)' /proc/cpuinfo || true
 
       - name: Create & start Android Emulator
         run: |
@@ -134,24 +133,18 @@ jobs:
             --package "system-images;android-${{ env.ANDROID_API }};${{ env.ANDROID_TARGET }};${{ env.ANDROID_ARCH }}" \
             --force
 
-          ACCEL="auto"
-          if [ -w /dev/kvm ]; then
-            ACCEL="on"
-            echo "Using KVM acceleration (-accel on)"
-          else
-            ACCEL="off"
-            echo "KVM not writable; using software emulation (-accel off)"
-          fi
-
+          adb kill-server || true
           adb start-server || true
+
           nohup "$SDK_ROOT/emulator/emulator" \
             -avd smartlab_avd \
-            -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics \
-            -wipe-data \
-            -memory 2048 \
-            -accel "$ACCEL" \
+            -no-window \
+            -no-audio \
+            -no-snapshot \
+            -no-boot-anim \
             -gpu swiftshader_indirect \
-            -camera-back none -camera-front none \
+            -camera-back none \
+            -camera-front none \
             > "Test Results/Android/Logs/emulator.log" 2>&1 &
           EMU_PID=$!
           echo "EMU_PID=$EMU_PID" >> "$GITHUB_ENV"
@@ -166,7 +159,7 @@ jobs:
       - name: Stage 7 - Wait for emulator boot
         timeout-minutes: 5
         run: |
-          for i in $(seq 1 36); do
+          for i in $(seq 1 48); do
             if [ -n "${EMU_PID:-}" ] && ! kill -0 "$EMU_PID" 2>/dev/null; then
               echo "ERROR: Emulator process died during boot!"
               cat "Test Results/Android/Logs/emulator.log" || true
@@ -174,7 +167,7 @@ jobs:
             fi
             DEVICES=$(adb devices | awk 'NR>1 && $2=="device"{print $1}')
             if [ -n "$DEVICES" ]; then
-              BOOT=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+              BOOT=$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || echo "")
               echo "Poll $i: device=$DEVICES boot='$BOOT'"
               if [ "$BOOT" = "1" ]; then
                 echo "Emulator booted cleanly!"
@@ -182,11 +175,10 @@ jobs:
               fi
             else
               echo "Poll $i: waiting for adb device..."
-              adb devices
             fi
             sleep 5
           done
-          BOOT=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || echo "")
+          BOOT=$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || echo "")
           if [ "$BOOT" != "1" ]; then
             echo "ERROR: Emulator boot timeout!"
             tail -n 100 "Test Results/Android/Logs/emulator.log" || true
@@ -248,7 +240,19 @@ jobs:
         if: always()
         run: |
           mkdir -p "Test Results/Android/Logs"
-          adb logcat -d -s AndroidRuntime:E com.sahana.smartlab:* chromium:* > "Test Results/Android/Logs/logcat.log" 2>&1 || true
+          if adb devices | awk 'NR>1 && $2=="device"{found=1} END{exit !found}'; then
+            timeout 15 adb logcat -d -s AndroidRuntime:E com.sahana.smartlab:* chromium:* > "Test Results/Android/Logs/logcat.log" 2>&1 || true
+          else
+            echo "No booted emulator device; skipping logcat." > "Test Results/Android/Logs/logcat.log"
+          fi
+
+      - name: Force stop emulator and background daemons
+        if: always()
+        run: |
+          timeout 10 adb emu kill 2>/dev/null || true
+          pkill -f qemu-system 2>/dev/null || true
+          pkill -f crashpad_handler 2>/dev/null || true
+          pkill -f "appium --address" 2>/dev/null || true
 
       - name: Stage 18 - Upload Android E2E Reports (30 days)
         if: always()
