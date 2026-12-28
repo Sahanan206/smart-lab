@@ -1,21 +1,21 @@
 /**
  * Authentication & encrypted automatic history storage.
- * Uses Firebase Auth (Google + Email/Password) and Firebase Realtime Database
- * with client-side AES-GCM-256 encryption per record and strict owner isolation.
+ * - Strictly requires sign-in before accessing the workspace.
+ * - New users must register with Email & Password first.
+ * - Existing accounts can sign in with either Email & Password or Google.
+ * - Client-side AES-GCM-256 encryption per record + strict auth.uid isolation.
  */
 
 import { decryptPayload, encryptPayload } from "./crypto.js";
 
 const FIREBASE_VERSION = "11.1.0";
-const LOCAL_HISTORY_KEY = "smartlab.vault.v2";
-const LEGACY_HISTORY_KEY = "smartlab.history.v1";
-const DEVICE_SALT_KEY = "smartlab.device.salt.v1";
 const MAX_ITEMS = 100;
 
 let fb = null; // { auth, db, authMod, dbMod }
 let initPromise = null;
 let currentUser = null;
 let liveUnsubscribe = null;
+let verifyingGoogleUser = false;
 let lastSaveSignature = "";
 let lastSaveTime = 0;
 
@@ -41,12 +41,27 @@ export function onHistoryChange(cb) {
   return () => historyListeners.delete(cb);
 }
 
+function toUserSummary(user) {
+  if (!user) return null;
+  const providers = Array.isArray(user.providerData)
+    ? user.providerData.map((p) => p.providerId).filter(Boolean)
+    : [];
+  return {
+    uid: user.uid,
+    email: user.email || "",
+    displayName: user.displayName || "",
+    emailVerified: Boolean(user.emailVerified),
+    hasPassword: providers.includes("password"),
+    hasGoogle: providers.includes("google.com"),
+  };
+}
+
 function notifyAuth() {
   for (const cb of authListeners) {
     try {
       cb(currentUser);
     } catch {
-      // ignore listener error
+      // ignore listener errors
     }
   }
 }
@@ -56,7 +71,7 @@ function notifyHistory(rows) {
     try {
       cb(rows);
     } catch {
-      // ignore listener error
+      // ignore listener errors
     }
   }
 }
@@ -66,19 +81,6 @@ function getUserCryptoContext(uid) {
   return {
     secret: `smartlab:${uid}:${domain}`,
     salt: `smartlab-e2e-salt:${uid}`,
-  };
-}
-
-function getDeviceCryptoContext() {
-  let salt = localStorage.getItem(DEVICE_SALT_KEY);
-  if (!salt) {
-    const bytes = crypto.getRandomValues(new Uint8Array(16));
-    salt = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-    localStorage.setItem(DEVICE_SALT_KEY, salt);
-  }
-  return {
-    secret: `smartlab-local:${window.location.origin}`,
-    salt,
   };
 }
 
@@ -115,6 +117,16 @@ function detachLiveListener() {
   }
 }
 
+async function hasExistingProfile(uid) {
+  if (!fb || !uid) return false;
+  try {
+    const snap = await fb.dbMod.get(fb.dbMod.ref(fb.db, `users/${uid}/profile`));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
 async function saveEncryptedProfile(user) {
   if (!fb || !user) return;
   try {
@@ -124,7 +136,7 @@ async function saveEncryptedProfile(user) {
       {
         email: user.email || "",
         displayName: user.displayName || "",
-        provider: user.providerData?.[0]?.providerId || "password",
+        providers: (user.providerData || []).map((p) => p.providerId),
         lastSeenAt: now,
       },
       secret,
@@ -136,81 +148,7 @@ async function saveEncryptedProfile(user) {
       updated_at: now,
     });
   } catch {
-    // Non-blocking profile sync
-  }
-}
-
-async function readLocalRecords() {
-  const results = [];
-  // Read encrypted v2 local vault
-  try {
-    const raw = localStorage.getItem(LOCAL_HISTORY_KEY);
-    if (raw) {
-      const env = JSON.parse(raw);
-      const { secret, salt } = getDeviceCryptoContext();
-      const decoded = await decryptPayload(env, secret, salt);
-      if (Array.isArray(decoded)) {
-        results.push(...decoded);
-      }
-    }
-  } catch {
-    // ignore corrupted vault
-  }
-
-  // Migrate any legacy unencrypted v1 entries seamlessly
-  try {
-    const legacyRaw = localStorage.getItem(LEGACY_HISTORY_KEY);
-    if (legacyRaw) {
-      const parsed = JSON.parse(legacyRaw);
-      if (Array.isArray(parsed) && parsed.length) {
-        results.push(...parsed);
-      }
-      localStorage.removeItem(LEGACY_HISTORY_KEY);
-      await writeLocalRecords(results);
-    }
-  } catch {
-    // ignore legacy error
-  }
-
-  return results
-    .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
-    .slice(0, MAX_ITEMS);
-}
-
-async function writeLocalRecords(rows) {
-  try {
-    const trimmed = rows.slice(0, MAX_ITEMS);
-    const { secret, salt } = getDeviceCryptoContext();
-    const env = await encryptPayload(trimmed, secret, salt);
-    localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(env));
-  } catch {
-    // ignore storage quota errors
-  }
-}
-
-async function migrateLocalToAccount(user) {
-  if (!fb || !user) return;
-  try {
-    const localRows = await readLocalRecords();
-    if (!localRows.length) return;
-    const { secret, salt } = getUserCryptoContext(user.uid);
-    const colRef = fb.dbMod.ref(fb.db, `users/${user.uid}/calculations`);
-
-    for (const item of localRows.reverse()) {
-      const env = await encryptPayload(
-        { inputs: item.inputs || {}, result: item.result || {} },
-        secret,
-        salt,
-      );
-      await fb.dbMod.push(colRef, {
-        ...env,
-        calculation_type: item.calculation_type,
-        created_at: item.created_at || new Date().toISOString(),
-      });
-    }
-    localStorage.removeItem(LOCAL_HISTORY_KEY);
-  } catch {
-    // Keep local vault intact if migration fails (e.g., offline or rules not published yet)
+    // Non-blocking profile update
   }
 }
 
@@ -260,9 +198,16 @@ function attachLiveListener(uid) {
       notifyHistory(rows);
     },
     () => {
-      // Silently ignore listener permission errors until rules are published
+      // Ignore transient permission errors
     },
   );
+}
+
+function activateUser(user) {
+  currentUser = toUserSummary(user);
+  saveEncryptedProfile(user);
+  attachLiveListener(user.uid);
+  notifyAuth();
 }
 
 export async function initAuth() {
@@ -276,21 +221,18 @@ export async function initAuth() {
     const ctx = await ensureFirebase();
     return await new Promise((resolve) => {
       let resolved = false;
-      ctx.authMod.onAuthStateChanged(ctx.auth, async (user) => {
+      ctx.authMod.onAuthStateChanged(ctx.auth, (user) => {
+        if (verifyingGoogleUser) {
+          return;
+        }
         detachLiveListener();
         if (user) {
-          currentUser = {
-            uid: user.uid,
-            email: user.email || "",
-            displayName: user.displayName || "",
-          };
-          saveEncryptedProfile(user);
-          await migrateLocalToAccount(user);
-          attachLiveListener(user.uid);
+          activateUser(user);
         } else {
           currentUser = null;
+          notifyHistory([]);
+          notifyAuth();
         }
-        notifyAuth();
         if (!resolved) {
           resolved = true;
           resolve(currentUser);
@@ -309,9 +251,9 @@ function formatAuthError(err) {
     case "auth/invalid-credential":
     case "auth/wrong-password":
     case "auth/user-not-found":
-      return "Incorrect email or password.";
+      return "Incorrect email or password. If you previously signed in with Google, use Google or click Forgot password to set one.";
     case "auth/email-already-in-use":
-      return "An account with this email already exists.";
+      return "An account with this email already exists. Please sign in instead.";
     case "auth/weak-password":
       return "Password must be at least 6 characters.";
     case "auth/invalid-email":
@@ -321,11 +263,15 @@ function formatAuthError(err) {
     case "auth/popup-blocked":
       return "Pop-up was blocked by your browser. Please allow pop-ups or use email sign-in.";
     case "auth/account-exists-with-different-credential":
-      return "This email is already registered with another sign-in method.";
+      return "This email is registered with another sign-in method. Please sign in with your password first.";
+    case "auth/provider-already-linked":
+      return "A password is already linked to this account.";
+    case "auth/requires-recent-login":
+      return "For your security, please sign out and sign in again before setting a password.";
     case "auth/too-many-requests":
       return "Too many attempts. Please wait a moment and try again.";
     case "auth/unauthorized-domain":
-      return "This domain is not yet authorized for sign-in.";
+      return "This domain is not authorized for sign-in.";
     case "auth/operation-not-allowed":
       return "This sign-in method is not enabled yet.";
     default:
@@ -333,15 +279,50 @@ function formatAuthError(err) {
   }
 }
 
+/**
+ * Allows Google Sign-In ONLY when an account already exists.
+ * Brand-new users are asked to register manually with Email & Password first.
+ */
 export async function signInWithGoogle() {
   const ctx = await ensureFirebase();
   if (!ctx) throw new Error("Sign-in is unavailable right now.");
+
+  verifyingGoogleUser = true;
   try {
     const provider = new ctx.authMod.GoogleAuthProvider();
     provider.setCustomParameters({ prompt: "select_account" });
-    await ctx.authMod.signInWithPopup(ctx.auth, provider);
+    const cred = await ctx.authMod.signInWithPopup(ctx.auth, provider);
+    const info = ctx.authMod.getAdditionalUserInfo(cred);
+    const isNew = Boolean(info?.isNewUser);
+
+    // Reject brand-new Google-only signups so manual email+password registration happens first.
+    if (isNew) {
+      const profileExists = await hasExistingProfile(cred.user.uid);
+      if (!profileExists) {
+        const prefill = {
+          email: cred.user.email || "",
+          displayName: cred.user.displayName || "",
+        };
+        try {
+          await ctx.authMod.deleteUser(cred.user);
+        } catch {
+          // If deletion fails, still sign out cleanly.
+        }
+        try {
+          await ctx.authMod.signOut(ctx.auth);
+        } catch {
+          // ignore
+        }
+        return { blocked: true, ...prefill };
+      }
+    }
+
+    activateUser(cred.user);
+    return { blocked: false };
   } catch (err) {
     throw new Error(formatAuthError(err));
+  } finally {
+    verifyingGoogleUser = false;
   }
 }
 
@@ -349,7 +330,8 @@ export async function signInWithEmail(email, password) {
   const ctx = await ensureFirebase();
   if (!ctx) throw new Error("Sign-in is unavailable right now.");
   try {
-    await ctx.authMod.signInWithEmailAndPassword(ctx.auth, email.trim(), password);
+    const cred = await ctx.authMod.signInWithEmailAndPassword(ctx.auth, email.trim(), password);
+    activateUser(cred.user);
   } catch (err) {
     throw new Error(formatAuthError(err));
   }
@@ -362,14 +344,37 @@ export async function signUpWithEmail(email, password, fullName) {
     const cred = await ctx.authMod.createUserWithEmailAndPassword(ctx.auth, email.trim(), password);
     if (fullName?.trim() && cred.user) {
       await ctx.authMod.updateProfile(cred.user, { displayName: fullName.trim() });
-      currentUser = {
-        uid: cred.user.uid,
-        email: cred.user.email || "",
-        displayName: fullName.trim(),
-      };
-      await saveEncryptedProfile(cred.user);
-      notifyAuth();
     }
+    // Send verification email so password stays linked if the user later uses Google sign-in.
+    try {
+      await ctx.authMod.sendEmailVerification(cred.user);
+    } catch {
+      // Non-blocking
+    }
+    activateUser(cred.user);
+  } catch (err) {
+    throw new Error(formatAuthError(err));
+  }
+}
+
+/**
+ * Links an Email + Password credential directly to the currently signed-in Google account.
+ */
+export async function linkPasswordToCurrentUser(newPassword) {
+  if (!fb || !fb.auth.currentUser) {
+    throw new Error("Please sign in first.");
+  }
+  const user = fb.auth.currentUser;
+  if (!user.email) {
+    throw new Error("No email address found on this account.");
+  }
+  try {
+    const credential = fb.authMod.EmailAuthProvider.credential(user.email, newPassword);
+    await fb.authMod.linkWithCredential(user, credential);
+    await user.reload();
+    currentUser = toUserSummary(fb.auth.currentUser);
+    await saveEncryptedProfile(fb.auth.currentUser);
+    notifyAuth();
   } catch (err) {
     throw new Error(formatAuthError(err));
   }
@@ -387,31 +392,34 @@ export async function sendPasswordReset(email) {
 
 export async function signOutUser() {
   detachLiveListener();
+  lastSaveSignature = "";
+  lastSaveTime = 0;
   if (fb) {
     await fb.authMod.signOut(fb.auth);
   }
   currentUser = null;
+  notifyHistory([]);
   notifyAuth();
 }
 
 export async function listHistory() {
-  if (currentUser && fb) {
-    try {
-      const q = fb.dbMod.query(
-        fb.dbMod.ref(fb.db, `users/${currentUser.uid}/calculations`),
-        fb.dbMod.orderByChild("created_at"),
-        fb.dbMod.limitToLast(MAX_ITEMS),
-      );
-      const snap = await fb.dbMod.get(q);
-      return await decryptSnapshot(snap, currentUser.uid);
-    } catch {
-      return await readLocalRecords();
-    }
+  if (!currentUser || !fb) return [];
+  try {
+    const q = fb.dbMod.query(
+      fb.dbMod.ref(fb.db, `users/${currentUser.uid}/calculations`),
+      fb.dbMod.orderByChild("created_at"),
+      fb.dbMod.limitToLast(MAX_ITEMS),
+    );
+    const snap = await fb.dbMod.get(q);
+    return await decryptSnapshot(snap, currentUser.uid);
+  } catch {
+    return [];
   }
-  return await readLocalRecords();
 }
 
 export async function saveHistoryEntry(calculationType, inputs, result) {
+  if (!currentUser || !fb) return null;
+
   const cleanInputs = JSON.parse(JSON.stringify(inputs));
   const cleanResult = JSON.parse(JSON.stringify(result));
   const sig = `${calculationType}|${JSON.stringify(cleanInputs)}`;
@@ -423,63 +431,40 @@ export async function saveHistoryEntry(calculationType, inputs, result) {
   lastSaveTime = nowMs;
 
   const createdAt = new Date().toISOString();
-
-  if (currentUser && fb) {
-    try {
-      const { secret, salt } = getUserCryptoContext(currentUser.uid);
-      const env = await encryptPayload({ inputs: cleanInputs, result: cleanResult }, secret, salt);
-      const newRef = await fb.dbMod.push(fb.dbMod.ref(fb.db, `users/${currentUser.uid}/calculations`), {
-        ...env,
-        calculation_type: calculationType,
-        created_at: createdAt,
-      });
-      return {
-        id: newRef.key,
-        calculation_type: calculationType,
-        inputs: cleanInputs,
-        result: cleanResult,
-        created_at: createdAt,
-      };
-    } catch {
-      // Fall back to encrypted browser vault if temporarily offline
-    }
+  try {
+    const { secret, salt } = getUserCryptoContext(currentUser.uid);
+    const env = await encryptPayload({ inputs: cleanInputs, result: cleanResult }, secret, salt);
+    const newRef = await fb.dbMod.push(fb.dbMod.ref(fb.db, `users/${currentUser.uid}/calculations`), {
+      ...env,
+      calculation_type: calculationType,
+      created_at: createdAt,
+    });
+    return {
+      id: newRef.key,
+      calculation_type: calculationType,
+      inputs: cleanInputs,
+      result: cleanResult,
+      created_at: createdAt,
+    };
+  } catch {
+    return null;
   }
-
-  const entry = {
-    id: crypto?.randomUUID
-      ? crypto.randomUUID()
-      : `item-${nowMs}-${Math.random().toString(16).slice(2, 8)}`,
-    calculation_type: calculationType,
-    inputs: cleanInputs,
-    result: cleanResult,
-    created_at: createdAt,
-  };
-  const next = [entry, ...(await readLocalRecords())];
-  await writeLocalRecords(next);
-  return entry;
 }
 
 export async function deleteHistoryEntry(id) {
-  if (currentUser && fb) {
-    try {
-      await fb.dbMod.remove(fb.dbMod.ref(fb.db, `users/${currentUser.uid}/calculations/${id}`));
-      return;
-    } catch {
-      // fall through
-    }
+  if (!currentUser || !fb) return;
+  try {
+    await fb.dbMod.remove(fb.dbMod.ref(fb.db, `users/${currentUser.uid}/calculations/${id}`));
+  } catch {
+    // ignore
   }
-  const next = (await readLocalRecords()).filter((row) => row.id !== id);
-  await writeLocalRecords(next);
 }
 
 export async function clearHistory() {
-  if (currentUser && fb) {
-    try {
-      await fb.dbMod.remove(fb.dbMod.ref(fb.db, `users/${currentUser.uid}/calculations`));
-      return;
-    } catch {
-      // fall through
-    }
+  if (!currentUser || !fb) return;
+  try {
+    await fb.dbMod.remove(fb.dbMod.ref(fb.db, `users/${currentUser.uid}/calculations`));
+  } catch {
+    // ignore
   }
-  await writeLocalRecords([]);
 }

@@ -105,9 +105,11 @@ export function renderConverter(container, ctx, presetInputs = null) {
 
   function scheduleAutoSave() {
     if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    const snapshot = latest ? { inputs: { ...latest.inputs }, result: { ...latest.result } } : null;
     autoSaveTimer = setTimeout(() => {
-      if (latest) {
-        ctx.autoSave("conversion", latest.inputs, latest.result);
+      autoSaveTimer = null;
+      if (snapshot) {
+        ctx.autoSave("conversion", snapshot.inputs, snapshot.result);
       }
     }, 1200);
   }

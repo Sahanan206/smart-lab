@@ -5,13 +5,14 @@
 import { describeHistoryEntry, escapeHtml, formatTimestamp } from "../utils.js";
 
 export function renderOverview(container, ctx) {
-  const { history, navigate } = ctx;
+  const { history, navigate, user } = ctx;
   const recent = history.slice(0, 5);
+  const firstName = (user?.displayName || user?.email?.split("@")[0] || "").split(/\s+/)[0];
 
   container.innerHTML = `
     <section class="hero">
       <div class="eyebrow">BIOTECHNOLOGY · DIGITAL LABORATORY</div>
-      <h1>SmartLab Preparation System</h1>
+      <h1>${firstName ? `Welcome back, ${escapeHtml(firstName)}` : "SmartLab Preparation System"}</h1>
       <p>A focused digital workspace for buffer preparation calculations, scientific unit conversions, culture media planning, and theoretical microbial growth modeling.</p>
       <div class="hero-actions">
         <button class="btn" data-nav="buffer">Buffer Preparation</button>

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SmartLab Pro — Biotechnology Digital Laboratory</title>
-  <meta name="description" content="Biotechnology laboratory workspace for buffer preparation, unit conversion, culture media planning, and microbial growth simulation." />
+  <meta name="description" content="Private biotechnology laboratory workspace for buffer preparation, unit conversion, culture media planning, and microbial growth simulation." />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -13,7 +13,80 @@
   <link rel="stylesheet" href="css/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <!-- Session boot loader -->
+  <div id="boot-loader" class="boot-loader" role="status" aria-live="polite">
+    <div class="boot-emblem" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <path d="M6 3c0 5 12 5 12 9s-12 4-12 9" stroke="#39C6A0"/>
+        <path d="M18 3c0 5-12 5-12 9s12 4 12 9" stroke="#F1F6F8"/>
+        <line x1="7.5" y1="6.5" x2="16.5" y2="6.5" stroke="#39C6A0" stroke-width="1.5"/>
+        <line x1="8.5" y1="12" x2="15.5" y2="12" stroke="#F1F6F8" stroke-width="1.5" opacity="0.7"/>
+        <line x1="7.5" y1="17.5" x2="16.5" y2="17.5" stroke="#39C6A0" stroke-width="1.5"/>
+      </svg>
+    </div>
+    <div class="boot-label">Loading SmartLab Pro…</div>
+  </div>
+
+  <!-- Auth Gate (shown exclusively when signed out) -->
+  <div id="auth-screen" class="auth-screen hidden">
+    <div class="auth-shell">
+      <section class="auth-showcase">
+        <div class="brand auth-brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M6 3c0 5 12 5 12 9s-12 4-12 9" stroke="#39C6A0"/>
+              <path d="M18 3c0 5-12 5-12 9s12 4 12 9" stroke="#F1F6F8"/>
+              <line x1="7.5" y1="6.5" x2="16.5" y2="6.5" stroke="#39C6A0" stroke-width="1.5"/>
+              <line x1="8.5" y1="12" x2="15.5" y2="12" stroke="#F1F6F8" stroke-width="1.5" opacity="0.7"/>
+              <line x1="7.5" y1="17.5" x2="16.5" y2="17.5" stroke="#39C6A0" stroke-width="1.5"/>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-name">SMARTLAB PRO</div>
+            <div class="brand-sub">Biotechnology workspace</div>
+          </div>
+        </div>
+
+        <h1 class="showcase-title">Precision lab calculations, secured to your account.</h1>
+        <p class="showcase-desc">
+          Sign in to prepare buffers, convert units, plan culture media, and simulate microbial growth with every calculation encrypted and saved automatically.
+        </p>
+
+        <div class="showcase-features">
+          <div class="showcase-item">
+            <span class="showcase-icon">🧪</span>
+            <div>
+              <strong>Formulation &amp; Media Tools</strong>
+              <span>Presets, molar ratios, batch notes, and instant CSV exports</span>
+            </div>
+          </div>
+          <div class="showcase-item">
+            <span class="showcase-icon">📈</span>
+            <div>
+              <strong>Interactive Growth Curves</strong>
+              <span>Logistic OD600 plots with linear/log views and key milestones</span>
+            </div>
+          </div>
+          <div class="showcase-item">
+            <span class="showcase-icon">🔒</span>
+            <div>
+              <strong>Private Encrypted History</strong>
+              <span>Only your account can view, reload, or export your saved records</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="showcase-foot">EDUCATIONAL USE ONLY · VERIFY WITH APPROVED LABORATORY SOPs</div>
+      </section>
+
+      <section class="auth-panel">
+        <div class="auth-card" id="auth-card-body"></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Protected Workspace (shown only when signed in) -->
+  <div id="app-shell" class="app-shell hidden">
     <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
 
     <aside id="sidebar" class="sidebar" aria-label="Workspace navigation">
@@ -66,13 +139,18 @@
       <div class="sidebar-divider"></div>
 
       <div class="sidebar-status">
-        <button id="auth-sidebar-btn" class="btn btn-secondary btn-full btn-sm hidden">Sign in</button>
-        <div id="user-chip" class="user-chip hidden">
+        <div id="user-chip" class="account-card">
           <div class="user-chip-info">
             <span class="user-avatar" id="user-avatar">U</span>
-            <span class="user-email" id="user-email">user@example.com</span>
+            <div class="account-meta">
+              <span class="account-name" id="user-name">Account</span>
+              <span class="user-email" id="user-email">user@example.com</span>
+            </div>
           </div>
-          <button id="signout-btn" class="btn-link" title="Sign out">Sign out</button>
+          <div class="account-actions">
+            <button id="set-password-btn" class="btn btn-secondary btn-sm btn-full hidden">Set password</button>
+            <button id="signout-btn" class="btn btn-ghost btn-sm btn-full">Sign out</button>
+          </div>
         </div>
       </div>
 
@@ -86,7 +164,10 @@
           <span id="topbar-title" class="topbar-title">Overview</span>
         </div>
         <div class="topbar-right">
-          <button id="header-auth-btn" class="btn btn-secondary btn-sm hidden">Sign in</button>
+          <span class="privacy-pill" title="Your records are encrypted and private to your account">
+            <span aria-hidden="true">🔒</span>
+            <span>Private</span>
+          </span>
         </div>
       </header>
 
@@ -99,18 +180,18 @@
     </div>
   </div>
 
-  <!-- Sign In Modal -->
-  <div id="auth-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
-    <div class="modal-backdrop" data-close-modal="auth-modal"></div>
+  <!-- Set Password Modal (links Email/Password to an existing Google account) -->
+  <div id="password-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="pw-modal-title">
+    <div class="modal-backdrop" data-close-modal="password-modal"></div>
     <div class="modal-card modal-narrow">
       <div class="modal-head">
         <div>
-          <div class="eyebrow">SMARTLAB ACCOUNT</div>
-          <h2 id="auth-title">Sign in</h2>
+          <div class="eyebrow">ACCOUNT SECURITY</div>
+          <h2 id="pw-modal-title">Set a password</h2>
         </div>
-        <button class="icon-btn" data-close-modal="auth-modal" aria-label="Close">✕</button>
+        <button class="icon-btn" data-close-modal="password-modal" aria-label="Close">✕</button>
       </div>
-      <div class="modal-body" id="auth-modal-body"></div>
+      <div class="modal-body" id="password-modal-body"></div>
     </div>
   </div>
 
