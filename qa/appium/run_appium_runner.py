@@ -19,6 +19,79 @@ from qa.common.html_report import write_html_report
 from qa.common.xlsx_writer import write_xlsx
 
 
+def _verify_notification_toast(driver, case: dict) -> str:
+    script = """
+const done = arguments[arguments.length - 1];
+const testId = arguments[0];
+const idMatch = testId.match(/_(\\d+)$/);
+if (!idMatch) {
+  done({error: `Invalid notification test ID: ${testId}`});
+  return;
+}
+const scenario = Number(idMatch[1]) % 5;
+const container = document.getElementById("toast-container");
+if (!container) {
+  done({error: "Toast container is missing"});
+  return;
+}
+const message = `Appium notification ${testId}`;
+const finish = (error) => done(error ? {error} : {message});
+import(new URL("./js/utils.js", document.baseURI).href)
+  .then(({showToast}) => {
+    if (typeof showToast !== "function") {
+      throw new Error("showToast export is unavailable");
+    }
+    if (container.getAttribute("aria-live") !== "polite"
+        || container.getAttribute("aria-atomic") !== "true") {
+      throw new Error("Toast container is missing polite live-region attributes");
+    }
+
+    if (scenario === 0) {
+      showToast(`${message} first`, "success");
+      showToast(`${message} second`, "success");
+      const toasts = Array.from(container.querySelectorAll(".toast"));
+      if (!toasts.some((toast) => toast.textContent === `${message} first`)
+          || !toasts.some((toast) => toast.textContent === `${message} second`)) {
+        throw new Error("Concurrent success toasts were not rendered");
+      }
+      finish();
+      return;
+    }
+
+    const type = scenario === 2 ? "error" : scenario === 3 ? "warn" : "success";
+    const duration = scenario === 4 ? 50 : 1000;
+    showToast(message, type, duration);
+    const toast = container.lastElementChild;
+    if (!toast || toast.textContent !== message || !toast.classList.contains("toast")) {
+      throw new Error("Toast message was not rendered");
+    }
+    if (type === "error" && !toast.classList.contains("error")) {
+      throw new Error("Error toast styling was not applied");
+    }
+    if (type === "warn" && !toast.classList.contains("warn")) {
+      throw new Error("Warning toast styling was not applied");
+    }
+    if (scenario === 4) {
+      setTimeout(() => {
+        if (toast.isConnected) {
+          finish("Toast was not dismissed after its duration");
+          return;
+        }
+        finish();
+      }, 400);
+      return;
+    }
+    finish();
+  })
+  .catch((error) => finish(String(error)));
+"""
+    result = driver.execute_async_script(script, case["id"])
+    if not isinstance(result, dict) or result.get("error"):
+        detail = result.get("error", "Unexpected WebView result") if isinstance(result, dict) else repr(result)
+        raise AssertionError(f"{case['id']}: {detail}")
+    return str(result.get("message", "In-app toast behavior verified"))
+
+
 def _connect_appium():
     from appium import webdriver
     from appium.options.android import UiAutomator2Options
@@ -120,16 +193,12 @@ def main() -> int:
                 try:
                     mod = case["module"]
                     if mod == "Notifications":
-                        results.append({
-                            **case,
-                            "status": "SKIP",
-                            "actual_result": "Push notifications disabled by design (in-app toasts active)",
-                            "failure_reason": "",
-                            "screenshot": "",
-                            "execution_time_s": round(time.perf_counter() - t0, 4),
-                        })
-                        continue
-                    if mod in {"Authentication", "Registration", "Authorization"}:
+                        assert page.switch_to_webview(), "WebView context unavailable for toast verification"
+                        try:
+                            actual = _verify_notification_toast(driver, case)
+                        finally:
+                            page.switch_to_native()
+                    elif mod in {"Authentication", "Registration", "Authorization"}:
                         assert native_ok and pkg == "com.sahana.smartlab"
                         actual = f"Native shell & WebView active ({current_url or 'auth gate'})"
                     elif mod == "File Upload":
@@ -194,9 +263,9 @@ def main() -> int:
                 for case in catalog:
                     results.append({
                         **case,
-                        "status": "SKIP" if case["module"] == "Notifications" else "FAIL",
+                        "status": "FAIL",
                         "actual_result": fatal_error,
-                        "failure_reason": fatal_error if case["module"] != "Notifications" else "",
+                        "failure_reason": fatal_error,
                         "screenshot": shot,
                         "execution_time_s": 0.0,
                     })
@@ -344,7 +413,7 @@ def main() -> int:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sf:
             sf.write(md + "\n")
 
-    if run_live and executed > 0 and pass_rate < 95.0:
+    if run_live and (failed or skipped or len(passed) != len(catalog)):
         return 1
     return 0
 
