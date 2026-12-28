@@ -17,6 +17,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: android-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   ANDROID_API: 33
   ANDROID_ARCH: x86_64
@@ -71,7 +75,7 @@ jobs:
     name: Emulator, Appium & 510 E2E Tests
     runs-on: ubuntu-latest
     needs: build_apk
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -112,39 +116,82 @@ jobs:
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          ls -la /dev/kvm || echo "KVM unavailable; falling back to software emulation"
+          sudo chmod 666 /dev/kvm 2>/dev/null || true
+          ls -la /dev/kvm || echo "KVM unavailable"
+          egrep -c '(vmx|svm)' /proc/cpuinfo || true
 
       - name: Create & start Android Emulator
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          mkdir -p "$HOME/.android/avd" "Test Results/Android/Logs"
           echo "no" | avdmanager create avd \
             --name "smartlab_avd" \
             --package "system-images;android-${{ env.ANDROID_API }};${{ env.ANDROID_TARGET }};${{ env.ANDROID_ARCH }}" \
-            --device "pixel_6" \
+            --device "pixel_4" \
+            --force || \
+          echo "no" | avdmanager create avd \
+            --name "smartlab_avd" \
+            --package "system-images;android-${{ env.ANDROID_API }};${{ env.ANDROID_TARGET }};${{ env.ANDROID_ARCH }}" \
             --force
-          mkdir -p "Test Results/Android/Logs"
+
+          ACCEL="auto"
+          if [ -w /dev/kvm ]; then
+            ACCEL="on"
+            echo "Using KVM acceleration (-accel on)"
+          else
+            ACCEL="off"
+            echo "KVM not writable; using software emulation (-accel off)"
+          fi
+
+          adb start-server || true
           nohup "$SDK_ROOT/emulator/emulator" \
             -avd smartlab_avd \
-            -no-window -no-audio -no-snapshot -no-boot-anim \
+            -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics \
+            -wipe-data \
+            -memory 2048 \
+            -accel "$ACCEL" \
             -gpu swiftshader_indirect \
             -camera-back none -camera-front none \
             > "Test Results/Android/Logs/emulator.log" 2>&1 &
-          echo "Emulator launched (PID $!)"
+          EMU_PID=$!
+          echo "EMU_PID=$EMU_PID" >> "$GITHUB_ENV"
+          echo "Emulator launched (PID $EMU_PID)"
+          sleep 5
+          if ! kill -0 "$EMU_PID" 2>/dev/null; then
+            echo "ERROR: Emulator exited immediately!"
+            cat "Test Results/Android/Logs/emulator.log" || true
+            exit 1
+          fi
 
       - name: Stage 7 - Wait for emulator boot
+        timeout-minutes: 5
         run: |
-          adb wait-for-device
-          BOOT=""
-          for i in $(seq 1 60); do
-            BOOT=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
-            echo "Boot poll $i: '$BOOT'"
-            if [ "$BOOT" = "1" ]; then
-              echo "Emulator booted cleanly."
-              break
+          for i in $(seq 1 36); do
+            if [ -n "${EMU_PID:-}" ] && ! kill -0 "$EMU_PID" 2>/dev/null; then
+              echo "ERROR: Emulator process died during boot!"
+              cat "Test Results/Android/Logs/emulator.log" || true
+              exit 1
+            fi
+            DEVICES=$(adb devices | awk 'NR>1 && $2=="device"{print $1}')
+            if [ -n "$DEVICES" ]; then
+              BOOT=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+              echo "Poll $i: device=$DEVICES boot='$BOOT'"
+              if [ "$BOOT" = "1" ]; then
+                echo "Emulator booted cleanly!"
+                break
+              fi
+            else
+              echo "Poll $i: waiting for adb device..."
+              adb devices
             fi
             sleep 5
           done
-          [ "$BOOT" = "1" ] || { echo "Emulator boot timeout"; cat "Test Results/Android/Logs/emulator.log" || true; exit 1; }
+          BOOT=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || echo "")
+          if [ "$BOOT" != "1" ]; then
+            echo "ERROR: Emulator boot timeout!"
+            tail -n 100 "Test Results/Android/Logs/emulator.log" || true
+            exit 1
+          fi
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
