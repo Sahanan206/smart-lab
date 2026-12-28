@@ -23,7 +23,7 @@ export function renderHistory(container, ctx) {
         <div>
           <div class="eyebrow">ACTIVITY &amp; RECORDS</div>
           <h1 class="page-title">Calculation History</h1>
-          <p class="page-subtitle">View, filter, reload, or export your saved calculations.</p>
+          <p class="page-subtitle">All calculations are saved automatically. View, filter, reload, or export your records anytime.</p>
         </div>
         <div class="action-row" style="margin-top:0;">
           <button type="button" class="btn btn-secondary btn-sm" id="h-export-csv"${history.length ? "" : " disabled"}>Export CSV</button>
@@ -34,6 +34,15 @@ export function renderHistory(container, ctx) {
           }
         </div>
       </div>
+
+      ${
+        ctx.authEnabled && !ctx.user
+          ? `<div class="callout" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:0;">
+               <span>Sign in to access your saved calculations from any device.</span>
+               <button type="button" class="btn btn-sm" id="h-signin-btn">Sign in</button>
+             </div>`
+          : ""
+      }
 
       <section class="panel">
         <div class="preset-row" style="margin-bottom:14px;">
@@ -79,6 +88,10 @@ export function renderHistory(container, ctx) {
         }
       </section>
     `;
+
+    container.querySelector("#h-signin-btn")?.addEventListener("click", () => {
+      ctx.openSignIn();
+    });
 
     container.querySelectorAll("[data-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {

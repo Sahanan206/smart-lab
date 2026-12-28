@@ -110,7 +110,7 @@ export function renderOverview(container, ctx) {
             </div>`
           : `<div class="empty-state">
               <div style="font-size:24px;">🧬</div>
-              <p>No saved calculations yet. Run any module and click <strong>Save to history</strong> to keep track of your preparations.</p>
+              <p>No saved calculations yet. Every calculation is saved automatically when you run it.</p>
             </div>`
       }
     </section>

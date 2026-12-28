@@ -18,7 +18,7 @@ smart-lab/
 │   ├── calculations.py       # Validated scientific calculation engine
 │   ├── main.py               # FastAPI server with strict CORS, security headers, disabled /docs in prod
 │   ├── requirements.txt      # Python dependencies
-│   ├── supabase_schema.sql   # Optional owner-scoped RLS schema for Supabase history
+│   ├── firestore.rules       # Firebase Firestore Security Rules (owner-scoped)
 │   ├── .env.example          # Environment variable template
 │   └── README.md             # Backend run & Render deployment notes
 ├── frontend/                 # Public static SPA (only web assets — deployed to GitHub Pages)

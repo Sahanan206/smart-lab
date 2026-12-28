@@ -112,7 +112,7 @@ export function renderGrowth(container, ctx, presetInputs = null) {
     }
   }
 
-  async function simulate() {
+  async function simulate(shouldSave = false) {
     if (!validateLive()) return;
     const inputs = readInputs();
     submitBtn.disabled = true;
@@ -121,6 +121,12 @@ export function renderGrowth(container, ctx, presetInputs = null) {
     try {
       const data = await runCalculation("calculations/growth", inputs);
       latest = { inputs, result: data };
+      if (shouldSave) {
+        await ctx.autoSave("growth", inputs, {
+          final_od: data.final_od,
+          point_count: data.points.length,
+        });
+      }
 
       const points = data.points;
       const finalPt = points[points.length - 1];
@@ -169,7 +175,6 @@ export function renderGrowth(container, ctx, presetInputs = null) {
           </div>
           <div class="action-row" style="margin-top:16px;">
             <button type="button" class="btn btn-secondary btn-sm" id="g-csv">Download simulation CSV</button>
-            <button type="button" class="btn btn-sm" id="g-save">Save to history</button>
           </div>
         </section>
 
@@ -225,14 +230,6 @@ export function renderGrowth(container, ctx, presetInputs = null) {
         showToast("Growth simulation CSV downloaded.");
       });
 
-      out.querySelector("#g-save").addEventListener("click", () => {
-        if (!latest) return;
-        ctx.saveToHistory("growth", latest.inputs, {
-          final_od: latest.result.final_od,
-          point_count: latest.result.points.length,
-        });
-      });
-
       if (typeof window.Chart !== "undefined") {
         drawChart();
       } else {
@@ -252,8 +249,8 @@ export function renderGrowth(container, ctx, presetInputs = null) {
   container.querySelector("#g-k").addEventListener("input", validateLive);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    simulate();
+    simulate(true);
   });
 
-  simulate();
+  simulate(false);
 }

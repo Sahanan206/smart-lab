@@ -11,6 +11,7 @@ export function renderConverter(container, ctx, presetInputs = null) {
   const startCat = presetInputs?.category && options[presetInputs.category] ? presetInputs.category : categories[0];
   let latest = null;
   let calcToken = 0;
+  let autoSaveTimer = null;
 
   container.innerHTML = `
     <div class="page-header">
@@ -38,14 +39,9 @@ export function renderConverter(container, ctx, presetInputs = null) {
         </div>
       </div>
 
-      <div class="grid-2" style="align-items:end;margin-bottom:0;">
-        <div class="field" style="margin-bottom:0;">
-          <label id="u-val-label" for="u-val">Value</label>
-          <input id="u-val" type="number" step="any" value="${presetInputs?.value ?? 1}" />
-        </div>
-        <div class="action-row" style="margin-top:0;">
-          <button type="button" class="btn btn-sm" id="u-save">Save to history</button>
-        </div>
+      <div class="field" style="margin-bottom:0;max-width:420px;">
+        <label id="u-val-label" for="u-val">Value</label>
+        <input id="u-val" type="number" step="any" value="${presetInputs?.value ?? 1}" />
       </div>
     </section>
 
@@ -107,7 +103,16 @@ export function renderConverter(container, ctx, presetInputs = null) {
     `;
   }
 
-  async function calculate() {
+  function scheduleAutoSave() {
+    if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(() => {
+      if (latest) {
+        ctx.autoSave("conversion", latest.inputs, latest.result);
+      }
+    }, 1200);
+  }
+
+  async function calculate(shouldSave = false) {
     const token = ++calcToken;
     const cat = catSel.value;
     const conv = convSel.value;
@@ -131,6 +136,7 @@ export function renderConverter(container, ctx, presetInputs = null) {
       });
       if (token !== calcToken) return;
       latest = { inputs: { category: cat, conversion: conv, value }, result: data };
+      if (shouldSave) scheduleAutoSave();
 
       out.innerHTML = `
         <section class="grid-2">
@@ -158,10 +164,10 @@ export function renderConverter(container, ctx, presetInputs = null) {
 
   catSel.addEventListener("change", () => {
     populateConversions();
-    calculate();
+    calculate(true);
   });
-  convSel.addEventListener("change", calculate);
-  valInput.addEventListener("input", calculate);
+  convSel.addEventListener("change", () => calculate(true));
+  valInput.addEventListener("input", () => calculate(true));
 
   container.querySelector("#u-swap").addEventListener("click", () => {
     const cat = catSel.value;
@@ -173,14 +179,9 @@ export function renderConverter(container, ctx, presetInputs = null) {
     );
     if (reverse) {
       convSel.value = reverse[0];
-      calculate();
+      calculate(true);
     }
   });
 
-  container.querySelector("#u-save").addEventListener("click", () => {
-    if (!latest) return;
-    ctx.saveToHistory("conversion", latest.inputs, latest.result);
-  });
-
-  calculate();
+  calculate(false);
 }

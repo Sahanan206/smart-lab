@@ -6,7 +6,7 @@ FastAPI calculation service for SmartLab Pro.
 
 - `main.py` — FastAPI REST endpoints, strict CORS default (`https://sahanan206.github.io`), security response headers, and OpenAPI docs disabled unless `SMARTLAB_ENABLE_DOCS=true`
 - `calculations.py` — Validated scientific calculation engine
-- `supabase_schema.sql` — Optional owner-scoped Row Level Security schema for Supabase `calculation_history`
+- `firestore.rules` — Firestore Security Rules (each user can only access their own calculations)
 - `requirements.txt` — Python dependencies
 - `.env.example` — Environment variable template
 

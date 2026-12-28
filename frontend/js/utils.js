@@ -103,7 +103,7 @@ export function describeHistoryEntry(entry) {
       return {
         label: "Media",
         summary: `${inputs.medium ?? "Culture medium"} · ${Number(result.required_mass_g).toFixed(3)} g`,
-        detail: `${inputs.volume_l} L at ${inputs.concentration_g_l} g/L`,
+        detail: `${inputs.volume_l} L at ${inputs.concentration_g_l} g/L${inputs.notes ? ` · ${inputs.notes}` : ""}`,
       };
     case "growth":
       return {

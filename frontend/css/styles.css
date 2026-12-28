@@ -1276,6 +1276,41 @@ tbody tr:hover td {
 .toast.error { border-left-color: var(--danger); }
 .toast.warn { border-left-color: var(--warn); }
 
+/* ── Auth helpers ──────────────────────────────────────────────────────── */
+
+.btn-google {
+  width: 100%;
+  background: #f8fafc;
+  color: #111827;
+  border: 1px solid #d1d5db;
+  font-weight: 700;
+}
+
+.btn-google:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: var(--accent);
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0;
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
 /* ── Footer ────────────────────────────────────────────────────────────── */
 
 .footer {

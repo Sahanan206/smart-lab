@@ -63,7 +63,20 @@
         </button>
       </nav>
 
-      <div class="sidebar-foot" style="margin-top:auto;">SMARTLAB PRO · EDUCATIONAL EDITION</div>
+      <div class="sidebar-divider"></div>
+
+      <div class="sidebar-status">
+        <button id="auth-sidebar-btn" class="btn btn-secondary btn-full btn-sm hidden">Sign in</button>
+        <div id="user-chip" class="user-chip hidden">
+          <div class="user-chip-info">
+            <span class="user-avatar" id="user-avatar">U</span>
+            <span class="user-email" id="user-email">user@example.com</span>
+          </div>
+          <button id="signout-btn" class="btn-link" title="Sign out">Sign out</button>
+        </div>
+      </div>
+
+      <div class="sidebar-foot">SMARTLAB PRO · EDUCATIONAL EDITION</div>
     </aside>
 
     <div class="main-wrap">
@@ -71,6 +84,9 @@
         <div class="topbar-left">
           <button id="menu-btn" class="icon-btn" aria-label="Open navigation">☰</button>
           <span id="topbar-title" class="topbar-title">Overview</span>
+        </div>
+        <div class="topbar-right">
+          <button id="header-auth-btn" class="btn btn-secondary btn-sm hidden">Sign in</button>
         </div>
       </header>
 
@@ -80,6 +96,21 @@
         <div><strong>SMARTLAB PRO</strong> &nbsp;|&nbsp; BIOTECHNOLOGY WORKSPACE</div>
         <div class="footer-sub">EDUCATIONAL USE ONLY · VERIFY ALL CALCULATIONS WITH APPROVED LABORATORY SOPs</div>
       </footer>
+    </div>
+  </div>
+
+  <!-- Sign In Modal -->
+  <div id="auth-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="modal-backdrop" data-close-modal="auth-modal"></div>
+    <div class="modal-card modal-narrow">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow">SMARTLAB ACCOUNT</div>
+          <h2 id="auth-title">Sign in</h2>
+        </div>
+        <button class="icon-btn" data-close-modal="auth-modal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="auth-modal-body"></div>
     </div>
   </div>
 

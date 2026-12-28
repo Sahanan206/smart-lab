@@ -104,13 +104,16 @@ export function renderBuffer(container, ctx, presetInputs = null) {
     container.querySelector("#b-base-mw").value = obj.base_mw;
   }
 
-  async function calculate() {
+  async function calculate(shouldSave = false) {
     const inputs = readInputs();
     submitBtn.disabled = true;
     submitBtn.textContent = "Calculating…";
     try {
       const data = await runCalculation("calculations/buffer", inputs);
       latest = { inputs, result: data };
+      if (shouldSave) {
+        await ctx.autoSave("buffer", inputs, data);
+      }
 
       const acidPct = data.acid_fraction * 100;
       const basePct = data.base_fraction * 100;
@@ -186,7 +189,6 @@ export function renderBuffer(container, ctx, presetInputs = null) {
 
           <div class="action-row" style="margin-top:16px;">
             <button type="button" class="btn btn-secondary btn-sm" id="b-csv">Download CSV</button>
-            <button type="button" class="btn btn-sm" id="b-save">Save to history</button>
           </div>
         </section>
       `;
@@ -201,11 +203,6 @@ export function renderBuffer(container, ctx, presetInputs = null) {
           ],
         );
         showToast("Buffer CSV downloaded.");
-      });
-
-      out.querySelector("#b-save").addEventListener("click", () => {
-        if (!latest) return;
-        ctx.saveToHistory("buffer", latest.inputs, latest.result);
       });
     } catch (err) {
       latest = null;
@@ -222,15 +219,15 @@ export function renderBuffer(container, ctx, presetInputs = null) {
       if (preset) {
         applyInputs(preset);
         showToast(`Loaded ${preset.name} preset.`);
-        calculate();
+        calculate(true);
       }
     });
   });
 
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    calculate();
+    calculate(true);
   });
 
-  calculate();
+  calculate(false);
 }

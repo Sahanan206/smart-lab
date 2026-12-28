@@ -48,7 +48,6 @@ export function renderMedia(container, ctx, presetInputs = null) {
 
       <div class="action-row">
         <button type="button" class="btn" id="m-create">Create preparation record</button>
-        <button type="button" class="btn btn-secondary btn-sm" id="m-save">Save to history</button>
       </div>
     </section>
 
@@ -187,23 +186,20 @@ export function renderMedia(container, ctx, presetInputs = null) {
   concInput.addEventListener("input", calculate);
   volInput.addEventListener("input", calculate);
 
-  container.querySelector("#m-create").addEventListener("click", () => {
+  container.querySelector("#m-create").addEventListener("click", async () => {
     if (!latest) return;
+    const notes = notesInput.value.trim();
     createdRecords.unshift({
       created: new Date().toISOString(),
       medium: latest.inputs.medium,
       concentration_g_l: latest.inputs.concentration_g_l,
       volume_l: latest.inputs.volume_l,
       required_mass_g: latest.result.required_mass_g,
-      notes: notesInput.value.trim(),
+      notes,
     });
     renderRecords();
+    await ctx.autoSave("media", { ...latest.inputs, notes }, latest.result);
     showToast("Media preparation record added.");
-  });
-
-  container.querySelector("#m-save").addEventListener("click", () => {
-    if (!latest) return;
-    ctx.saveToHistory("media", latest.inputs, latest.result);
   });
 
   calculate();
