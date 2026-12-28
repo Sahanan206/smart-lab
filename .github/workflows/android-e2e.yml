@@ -92,6 +92,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Install Linux emulator runtime libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libpulse0 libgl1 libstdc++6
+
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
@@ -133,6 +138,12 @@ jobs:
             --package "system-images;android-${{ env.ANDROID_API }};${{ env.ANDROID_TARGET }};${{ env.ANDROID_ARCH }}" \
             --force
 
+          CFG="$HOME/.android/avd/smartlab_avd.avd/config.ini"
+          if [ -f "$CFG" ]; then
+            echo "hw.gpu.enabled=yes" >> "$CFG"
+            echo "hw.gpu.mode=swiftshader_indirect" >> "$CFG"
+          fi
+
           adb kill-server || true
           adb start-server || true
 
@@ -143,16 +154,19 @@ jobs:
             -no-snapshot \
             -no-boot-anim \
             -gpu swiftshader_indirect \
+            -feature -Vulkan \
             -camera-back none \
             -camera-front none \
             > "Test Results/Android/Logs/emulator.log" 2>&1 &
           EMU_PID=$!
           echo "EMU_PID=$EMU_PID" >> "$GITHUB_ENV"
           echo "Emulator launched (PID $EMU_PID)"
-          sleep 5
+          sleep 6
           if ! kill -0 "$EMU_PID" 2>/dev/null; then
             echo "ERROR: Emulator exited immediately!"
             cat "Test Results/Android/Logs/emulator.log" || true
+            MSG=$(tr '\r\n' ' ' < "Test Results/Android/Logs/emulator.log" | cut -c1-450)
+            echo "::error::Emulator exited: ${MSG}"
             exit 1
           fi
 
@@ -163,6 +177,8 @@ jobs:
             if [ -n "${EMU_PID:-}" ] && ! kill -0 "$EMU_PID" 2>/dev/null; then
               echo "ERROR: Emulator process died during boot!"
               cat "Test Results/Android/Logs/emulator.log" || true
+              MSG=$(tr '\r\n' ' ' < "Test Results/Android/Logs/emulator.log" | cut -c1-450)
+              echo "::error::Emulator died: ${MSG}"
               exit 1
             fi
             DEVICES=$(adb devices | awk 'NR>1 && $2=="device"{print $1}')
@@ -182,6 +198,8 @@ jobs:
           if [ "$BOOT" != "1" ]; then
             echo "ERROR: Emulator boot timeout!"
             tail -n 100 "Test Results/Android/Logs/emulator.log" || true
+            MSG=$(tail -n 20 "Test Results/Android/Logs/emulator.log" | tr '\r\n' ' ' | cut -c1-450)
+            echo "::error::Emulator timeout: ${MSG}"
             exit 1
           fi
           adb shell settings put global window_animation_scale 0
@@ -217,6 +235,8 @@ jobs:
             sleep 2
           done
           cat "Test Results/Android/Logs/appium-server.log" || true
+          MSG=$(tail -n 15 "Test Results/Android/Logs/appium-server.log" | tr '\r\n' ' ' | cut -c1-450)
+          echo "::error::Appium failed: ${MSG}"
           exit 1
 
       - name: Setup Python
